@@ -51,6 +51,8 @@ form button{padding:0 20px;background:var(--accent);color:#fff;border:0;border-r
 #reqs .req{padding:8px 16px;background:var(--mark);color:#222;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 #reqs button{padding:4px 12px;border:0;border-radius:6px;font-weight:600;background:#fff;color:#222}
 .small{font-size:.85rem;margin:10px 8px;color:var(--mute)}
+form.pvt{background:var(--mark)}
+form.pvt #msg{border:2px solid #222}
 #pmbar{display:none;padding:6px 16px;background:var(--mark);color:#222;font-size:.9rem}
 @media(max-width:760px){
  #app{grid-template-columns:1fr}
@@ -150,8 +152,14 @@ function renderUsers() {
 
 function setTarget(t) {
   target = t; const bar = $('pmbar');
-  bar.style.display = t ? 'block' : 'none';
-  bar.innerHTML = ''; if (t) { bar.append(`Private chat with ${t.nick} · `); const x = document.createElement('a'); x.href = '#'; x.textContent = 'back to room'; x.onclick = e => { e.preventDefault(); setTarget(null); }; bar.append(x); }
+  bar.style.display = t ? 'block' : 'none'; bar.innerHTML = '';
+  $('form').classList.toggle('pvt', !!t);
+  $('msg').placeholder = !t ? 'Write a message' : t.pending ? 'Waiting for them to accept…' : `Private message to ${t.nick}`;
+  if (t) {
+    bar.append(t.pending ? `Waiting for ${t.nick} to accept. Nothing is sent until they do · ` : `Private chat with ${t.nick}. Only you two can see these messages · `);
+    const x = document.createElement('a'); x.href = '#'; x.textContent = 'back to room';
+    x.onclick = e => { e.preventDefault(); setTarget(null); }; bar.append(x);
+  }
 }
 function openMenu(e, id, nick) {
   e.stopPropagation(); const m = $('menu'); m.innerHTML = '';
@@ -159,7 +167,7 @@ function openMenu(e, id, nick) {
   add('Message privately', () => {
     document.querySelectorAll('aside').forEach(a => a.classList.remove('show'));
     if (allowed.has(id)) { setTarget({ id, nick }); $('msg').focus(); }
-    else { socket.emit('pm-request', { to: id }); addSys(`Private chat request sent to ${nick}`); }
+    else { socket.emit('pm-request', { to: id }); setTarget({ id, nick, pending: true }); addSys(`Private chat request sent to ${nick}`); }
   });
   add('Block', () => { blocked.add(nick); socket.emit('block', id); localStorage.setItem('blocked', JSON.stringify([...blocked])); renderUsers(); addSys(`${nick} blocked`); });
   add('Report', () => { const reason = prompt('What happened?') || ''; socket.emit('report', { id, reason }); });
@@ -169,6 +177,7 @@ document.addEventListener('click', () => $('menu').style.display = 'none');
 
 $('form').onsubmit = e => {
   e.preventDefault(); const v = $('msg').value.trim(); if (!v) return;
+  if (target && target.pending) return addSys(`Wait for ${target.nick} to accept first. Your message was not sent.`);
   target ? socket.emit('pm', { to: target.id, text: v }) : socket.emit('msg', v);
   $('msg').value = '';
 };
@@ -180,6 +189,7 @@ socket.on('pm-request', r => {
   d.append(`${r.nick} wants to chat privately `, btn('Accept', true), btn('Decline', false));
   $('reqs').appendChild(d);
 });
+socket.on('pm-declined', p => { if (target && target.id === p.id) setTarget(null); addSys(`${p.nick} declined your private chat request.`); });
 socket.on('pm-accepted', p => { allowed.set(p.id, p.nick); setTarget(p); $('msg').focus(); });
 $('hide').onchange = e => socket.emit('hide', e.target.checked);
 $('tr').onclick = () => $('rooms').classList.toggle('show');
