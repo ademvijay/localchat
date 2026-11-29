@@ -48,6 +48,9 @@ form button{padding:0 20px;background:var(--accent);color:#fff;border:0;border-r
 #menu{position:fixed;display:none;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 8px 24px #0003;z-index:9}
 #menu button{display:block;width:100%;padding:8px 14px;border:0;background:none;text-align:left;border-radius:6px}
 #menu button:hover{background:var(--bg)}
+#reqs .req{padding:8px 16px;background:var(--mark);color:#222;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#reqs button{padding:4px 12px;border:0;border-radius:6px;font-weight:600;background:#fff;color:#222}
+.small{font-size:.85rem;margin:10px 8px;color:var(--mute)}
 #pmbar{display:none;padding:6px 16px;background:var(--mark);color:#222;font-size:.9rem}
 @media(max-width:760px){
  #app{grid-template-columns:1fr}
@@ -74,11 +77,13 @@ form button{padding:0 20px;background:var(--accent);color:#fff;border:0;border-r
   <aside id="rooms"><h2>Rooms</h2><div id="roomlist"></div></aside>
   <main>
     <header><span id="title"></span><span class="tabs"><button id="tr">Rooms</button><button id="tu">People</button></span></header>
+    <div id="reqs"></div>
     <div id="pmbar"></div>
     <div id="log" aria-live="polite"></div>
     <form id="form"><input id="msg" maxlength="300" autocomplete="off" placeholder="Write a message"><button>Send</button></form>
   </main>
-  <aside id="people"><h2 id="pcount">People</h2><div id="userlist"></div></aside>
+  <aside id="people"><h2 id="pcount">People</h2><div id="userlist"></div>
+    <label class="check small"><input id="hide" type="checkbox"> Hide me from this list</label></aside>
 </div>
 <div id="menu"></div>
 
@@ -87,6 +92,7 @@ form button{padding:0 20px;background:var(--accent);color:#fff;border:0;border-r
 const $ = id => document.getElementById(id);
 const socket = io();
 const blocked = new Set(JSON.parse(localStorage.getItem('blocked') || '[]'));
+const allowed = new Map();
 let me = {}, room = '', target = null, users = [];
 
 fetch('/rooms').then(r => r.json()).then(list => {
@@ -95,7 +101,7 @@ fetch('/rooms').then(r => r.json()).then(list => {
 });
 
 $('enter').onclick = () => socket.emit('join', { nick: $('nick').value, adult: $('adult').checked, room: $('room').value });
-socket.on('err', t => { $('error').textContent = t; });
+socket.on('err', t => { $('error').textContent = t; if ($('app').style.display === 'grid') addSys(t); });
 
 socket.on('joined', d => {
   me = { id: socket.id, nick: $('nick').value.trim() }; localStorage.setItem('nick', me.nick);
@@ -150,8 +156,12 @@ function setTarget(t) {
 function openMenu(e, id, nick) {
   e.stopPropagation(); const m = $('menu'); m.innerHTML = '';
   const add = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { m.style.display = 'none'; fn(); }; m.appendChild(b); };
-  add('Message privately', () => { setTarget({ id, nick }); $('msg').focus(); document.querySelectorAll('aside').forEach(a => a.classList.remove('show')); });
-  add('Block', () => { blocked.add(nick); localStorage.setItem('blocked', JSON.stringify([...blocked])); renderUsers(); addSys(`${nick} blocked`); });
+  add('Message privately', () => {
+    document.querySelectorAll('aside').forEach(a => a.classList.remove('show'));
+    if (allowed.has(id)) { setTarget({ id, nick }); $('msg').focus(); }
+    else { socket.emit('pm-request', { to: id }); addSys(`Private chat request sent to ${nick}`); }
+  });
+  add('Block', () => { blocked.add(nick); socket.emit('block', id); localStorage.setItem('blocked', JSON.stringify([...blocked])); renderUsers(); addSys(`${nick} blocked`); });
   add('Report', () => { const reason = prompt('What happened?') || ''; socket.emit('report', { id, reason }); });
   m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 190) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - 140) + 'px';
 }
@@ -162,6 +172,16 @@ $('form').onsubmit = e => {
   target ? socket.emit('pm', { to: target.id, text: v }) : socket.emit('msg', v);
   $('msg').value = '';
 };
+socket.on('pm-request', r => {
+  if (blocked.has(r.nick)) return;
+  const d = document.createElement('div'); d.className = 'req';
+  const btn = (label, ok) => { const b = document.createElement('button'); b.textContent = label;
+    b.onclick = () => { socket.emit('pm-reply', { to: r.id, ok }); d.remove(); }; return b; };
+  d.append(`${r.nick} wants to chat privately `, btn('Accept', true), btn('Decline', false));
+  $('reqs').appendChild(d);
+});
+socket.on('pm-accepted', p => { allowed.set(p.id, p.nick); setTarget(p); $('msg').focus(); });
+$('hide').onchange = e => socket.emit('hide', e.target.checked);
 $('tr').onclick = () => $('rooms').classList.toggle('show');
 $('tu').onclick = () => $('people').classList.toggle('show');
 $('nick').addEventListener('keydown', e => { if (e.key === 'Enter') $('enter').click(); });
