@@ -20,9 +20,11 @@ const clean = t => t.replace(/\s+/g, ' ').trim().slice(0, 300)
   .replace(/\b\d{10}\b/g, '[number removed]')
   .replace(new RegExp(BAD.join('|'), 'gi'), m => '*'.repeat(m.length));
 
-const roomUsers = r => [...users].filter(([, u]) => u.room === r).map(([id, u]) => ({ id, nick: u.nick }));
+const roomUsers = r => [...users].filter(([, u]) => u.room === r).map(([id, u]) => ({ id, nick: u.nick, hidden: u.hidden }));
 const counts = () => Object.fromEntries(ROOMS.map(r => [r, roomUsers(r).length]));
-const push = r => { io.to(r).emit('users', roomUsers(r)); io.emit('counts', counts()); };
+const push = r => { io.to(r).emit('users', roomUsers(r).filter(u => !u.hidden)); io.emit('counts', counts()); };
+const pairs = new Set(), reqs = new Map();
+const key = (a, b) => [a, b].sort().join('|');
 const sys = (r, text) => io.to(r).emit('system', text);
 
 function enter(socket, room) {
@@ -41,7 +43,7 @@ io.on('connection', socket => {
     if (BAD.some(b => nick.toLowerCase().includes(b))) return socket.emit('err', 'Choose a different nickname.');
     if ([...users.values()].some(u => u.nick.toLowerCase() === nick.toLowerCase()))
       return socket.emit('err', 'That nickname is taken.');
-    users.set(socket.id, { nick, room: null, last: 0, strikes: 0 });
+    users.set(socket.id, { nick, room: null, last: 0, hidden: false, blocked: new Set() });
     enter(socket, ROOMS.includes(room) ? room : ROOMS[0]);
   });
 
@@ -58,9 +60,33 @@ io.on('connection', socket => {
     io.to(u.room).emit('msg', m);
   });
 
+  socket.on('hide', v => { const u = users.get(socket.id); if (u) { u.hidden = !!v; push(u.room); } });
+
+  socket.on('block', id => { const u = users.get(socket.id); if (u && typeof id === 'string') u.blocked.add(id); });
+
+  socket.on('pm-request', ({ to }) => {
+    const u = users.get(socket.id), v = users.get(to);
+    if (!u || !v || to === socket.id || v.blocked.has(socket.id)) return;
+    if (pairs.has(key(socket.id, to))) return socket.emit('pm-accepted', { id: to, nick: v.nick });
+    const k = socket.id + '>' + to;
+    if (Date.now() - (reqs.get(k) || 0) < 60000) return socket.emit('err', 'Request already sent. Wait a minute before asking again.');
+    reqs.set(k, Date.now());
+    io.to(to).emit('pm-request', { id: socket.id, nick: u.nick });
+  });
+
+  socket.on('pm-reply', ({ to, ok }) => {
+    const u = users.get(socket.id), v = users.get(to); if (!u || !v) return;
+    if (ok) {
+      pairs.add(key(socket.id, to));
+      socket.emit('pm-accepted', { id: to, nick: v.nick });
+      io.to(to).emit('pm-accepted', { id: socket.id, nick: u.nick });
+    } else io.to(to).emit('system-private', `${u.nick} declined your private chat request.`);
+  });
+
   socket.on('pm', ({ to, text }) => {
     const u = users.get(socket.id), v = users.get(to);
-    if (!u || !v || typeof text !== 'string') return;
+    if (!u || !v || typeof text !== 'string' || v.blocked.has(socket.id)) return;
+    if (!pairs.has(key(socket.id, to))) return socket.emit('err', 'Send a private chat request first.');
     const t = clean(text); if (!t) return;
     const m = { from: socket.id, fromNick: u.nick, to, toNick: v.nick, text: t, ts: Date.now() };
     socket.emit('pm', m); io.to(to).emit('pm', m);
@@ -77,6 +103,8 @@ io.on('connection', socket => {
   socket.on('disconnect', () => {
     const u = users.get(socket.id); if (!u) return;
     users.delete(socket.id);
+    for (const k of [...pairs]) if (k.split('|').includes(socket.id)) pairs.delete(k);
+    for (const k of [...reqs.keys()]) if (k.split('>').includes(socket.id)) reqs.delete(k);
     if (u.room) { sys(u.room, `${u.nick} left`); push(u.room); }
   });
 });
