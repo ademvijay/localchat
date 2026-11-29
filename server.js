@@ -80,7 +80,7 @@ io.on('connection', socket => {
       pairs.add(key(socket.id, to));
       socket.emit('pm-accepted', { id: to, nick: v.nick });
       io.to(to).emit('pm-accepted', { id: socket.id, nick: u.nick });
-    } else io.to(to).emit('system-private', `${u.nick} declined your private chat request.`);
+    } else io.to(to).emit('pm-declined', { id: socket.id, nick: u.nick });
   });
 
   socket.on('pm', ({ to, text }) => {
