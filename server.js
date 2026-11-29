@@ -5,8 +5,12 @@ const { Server } = require('socket.io');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { maxHttpBufferSize: 1e4 });
+const io = new Server(server, { maxHttpBufferSize: 1e5 });
 app.use(express.static(__dirname + '/public'));
+app.get('/ice', (_, res) => {
+  let s; try { s = JSON.parse(process.env.ICE_SERVERS || ''); } catch { s = [{ urls: 'stun:stun.l.google.com:19302' }]; }
+  res.json(s);
+});
 app.get('/health', (_, res) => res.send('ok'));
 app.get('/rooms', (_, res) => res.json(ROOMS));
 
@@ -43,7 +47,7 @@ io.on('connection', socket => {
     if (BAD.some(b => nick.toLowerCase().includes(b))) return socket.emit('err', 'Choose a different nickname.');
     if ([...users.values()].some(u => u.nick.toLowerCase() === nick.toLowerCase()))
       return socket.emit('err', 'That nickname is taken.');
-    users.set(socket.id, { nick, room: null, last: 0, hidden: false, blocked: new Set() });
+    users.set(socket.id, { nick, room: null, last: 0, hidden: false, call: null, blocked: new Set() });
     enter(socket, ROOMS.includes(room) ? room : ROOMS[0]);
   });
 
@@ -92,6 +96,39 @@ io.on('connection', socket => {
     socket.emit('pm', m); io.to(to).emit('pm', m);
   });
 
+  // ---- voice / video calls (WebRTC signalling only; media goes peer-to-peer) ----
+  const okPair = (a, b) => { const u = users.get(a), v = users.get(b);
+    return !!(u && v && a !== b && pairs.has(key(a, b)) && !v.blocked.has(a) && !u.blocked.has(b)); };
+
+  socket.on('call-invite', ({ to, video }) => {
+    if (!okPair(socket.id, to)) return socket.emit('err', 'Accept a private chat first.');
+    const u = users.get(socket.id), v = users.get(to);
+    if (u.call || v.call) return socket.emit('err', 'Someone is already on a call.');
+    io.to(to).emit('call-invite', { id: socket.id, nick: u.nick, video: !!video });
+  });
+
+  socket.on('call-answer', ({ to, ok }) => {
+    if (!okPair(socket.id, to)) return;
+    const u = users.get(socket.id), v = users.get(to);
+    if (ok) {
+      if (u.call || v.call) return socket.emit('call-end', { id: to });
+      u.call = to; v.call = socket.id;
+    }
+    io.to(to).emit('call-answer', { id: socket.id, ok: !!ok });
+  });
+
+  socket.on('signal', ({ to, data }) => {
+    const u = users.get(socket.id);
+    if (u && u.call === to && data) io.to(to).emit('signal', { from: socket.id, data });
+  });
+
+  socket.on('call-end', to => {
+    if (!okPair(socket.id, to)) return;
+    const u = users.get(socket.id), v = users.get(to);
+    if (u.call === to) { u.call = null; v.call = null; }
+    io.to(to).emit('call-end', { id: socket.id });
+  });
+
   socket.on('report', ({ id, reason }) => {
     const u = users.get(socket.id), v = users.get(id); if (!u || !v) return;
     const line = JSON.stringify({ at: new Date().toISOString(), by: u.nick, against: v.nick, room: v.room,
@@ -102,6 +139,7 @@ io.on('connection', socket => {
 
   socket.on('disconnect', () => {
     const u = users.get(socket.id); if (!u) return;
+    if (u.call) { const o = users.get(u.call); if (o) o.call = null; io.to(u.call).emit('call-end', { id: socket.id }); }
     users.delete(socket.id);
     for (const k of [...pairs]) if (k.split('|').includes(socket.id)) pairs.delete(k);
     for (const k of [...reqs.keys()]) if (k.split('>').includes(socket.id)) reqs.delete(k);
