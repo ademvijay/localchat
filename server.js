@@ -1,0 +1,84 @@
+const express = require('express');
+const http = require('http');
+const fs = require('fs');
+const { Server } = require('socket.io');
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, { maxHttpBufferSize: 1e4 });
+app.use(express.static(__dirname + '/public'));
+app.get('/health', (_, res) => res.send('ok'));
+app.get('/rooms', (_, res) => res.json(ROOMS));
+
+const ROOMS = ['Hyderabad','Vijayawada','Visakhapatnam','Guntur','Rajahmundry','Bengaluru','Chennai','Mumbai','Delhi','Kolkata','Pune',
+  'Jobs & Careers','Cricket','Local Buy & Sell','Language Practice','Students'];
+const history = Object.fromEntries(ROOMS.map(r => [r, []]));
+const users = new Map(); // socket.id -> {nick, room, last}
+const BAD = ['fuck','bitch','porn','sex','nude','chut','madarchod','bhenchod']; // extend this list
+const clean = t => t.replace(/\s+/g, ' ').trim().slice(0, 300)
+  .replace(/https?:\/\/\S+|www\.\S+/gi, '[link removed]')
+  .replace(/\b\d{10}\b/g, '[number removed]')
+  .replace(new RegExp(BAD.join('|'), 'gi'), m => '*'.repeat(m.length));
+
+const roomUsers = r => [...users].filter(([, u]) => u.room === r).map(([id, u]) => ({ id, nick: u.nick }));
+const counts = () => Object.fromEntries(ROOMS.map(r => [r, roomUsers(r).length]));
+const push = r => { io.to(r).emit('users', roomUsers(r)); io.emit('counts', counts()); };
+const sys = (r, text) => io.to(r).emit('system', text);
+
+function enter(socket, room) {
+  const u = users.get(socket.id);
+  if (u.room) { socket.leave(u.room); const old = u.room; u.room = null; sys(old, `${u.nick} left`); push(old); }
+  u.room = room; socket.join(room);
+  socket.emit('joined', { room, history: history[room] });
+  sys(room, `${u.nick} joined`); push(room);
+}
+
+io.on('connection', socket => {
+  socket.on('join', ({ nick, adult, room }) => {
+    nick = String(nick || '').replace(/[^\w ]/g, '').trim().slice(0, 15);
+    if (!adult) return socket.emit('err', 'You must confirm you are 18 or older.');
+    if (nick.length < 3) return socket.emit('err', 'Nickname must be 3-15 letters or numbers.');
+    if (BAD.some(b => nick.toLowerCase().includes(b))) return socket.emit('err', 'Choose a different nickname.');
+    if ([...users.values()].some(u => u.nick.toLowerCase() === nick.toLowerCase()))
+      return socket.emit('err', 'That nickname is taken.');
+    users.set(socket.id, { nick, room: null, last: 0, strikes: 0 });
+    enter(socket, ROOMS.includes(room) ? room : ROOMS[0]);
+  });
+
+  socket.on('switch', room => { if (users.has(socket.id) && ROOMS.includes(room)) enter(socket, room); });
+
+  socket.on('msg', text => {
+    const u = users.get(socket.id); if (!u || typeof text !== 'string') return;
+    const now = Date.now();
+    if (now - u.last < 800) return socket.emit('err', 'You are sending messages too fast.');
+    u.last = now;
+    const t = clean(text); if (!t) return;
+    const m = { id: socket.id, nick: u.nick, text: t, ts: now };
+    history[u.room].push(m); if (history[u.room].length > 50) history[u.room].shift();
+    io.to(u.room).emit('msg', m);
+  });
+
+  socket.on('pm', ({ to, text }) => {
+    const u = users.get(socket.id), v = users.get(to);
+    if (!u || !v || typeof text !== 'string') return;
+    const t = clean(text); if (!t) return;
+    const m = { from: socket.id, fromNick: u.nick, to, toNick: v.nick, text: t, ts: Date.now() };
+    socket.emit('pm', m); io.to(to).emit('pm', m);
+  });
+
+  socket.on('report', ({ id, reason }) => {
+    const u = users.get(socket.id), v = users.get(id); if (!u || !v) return;
+    const line = JSON.stringify({ at: new Date().toISOString(), by: u.nick, against: v.nick, room: v.room,
+      reason: String(reason || '').slice(0, 200), recent: history[v.room].filter(m => m.id === id).slice(-5) });
+    fs.appendFile('reports.log', line + '\n', () => {});
+    socket.emit('system-private', 'Report received. Thank you.');
+  });
+
+  socket.on('disconnect', () => {
+    const u = users.get(socket.id); if (!u) return;
+    users.delete(socket.id);
+    if (u.room) { sys(u.room, `${u.nick} left`); push(u.room); }
+  });
+});
+
+server.listen(process.env.PORT || 3000, () => console.log('LocalChat running'));
