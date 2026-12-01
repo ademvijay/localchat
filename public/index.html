@@ -19,7 +19,7 @@ button{cursor:pointer}
 #login h1{font-size:2.4rem;font-weight:800;margin:0 0 4px;letter-spacing:-.03em}
 #login p{color:var(--mute);margin:0 0 20px}
 label{display:block;font-weight:600;margin:14px 0 6px}
-input[type=text],select,#msg{width:100%;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+input[type=text],input[type=number],select,#msg{width:100%;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
 .check{display:flex;gap:10px;align-items:flex-start;font-weight:400}
 .check input{margin-top:4px}
 .go{margin-top:18px;width:100%;padding:13px;background:var(--accent);color:#fff;border:0;border-radius:8px;font-weight:700}
@@ -41,6 +41,7 @@ header .tabs button{padding:6px 10px;border:1px solid var(--line);border-radius:
 .m b{cursor:pointer;color:var(--accent);margin-right:6px}
 .m.me{align-self:flex-end;background:var(--me)}
 .m.pm{border-left:4px solid var(--mark)}
+.m img{max-width:240px;max-height:240px;display:block;border-radius:8px;margin:6px 0}.m img.blur{filter:blur(18px);cursor:pointer}
 .m time{display:block;font-size:.7rem;color:var(--mute)}
 .sys{align-self:center;color:var(--mute);font-size:.85rem}
 form{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line)}
@@ -78,7 +79,10 @@ form.pvt #msg{border:2px solid #222}
   <input id="nick" type="text" maxlength="15" autocomplete="off" placeholder="e.g. Ravi92">
   <label for="room">Room</label>
   <select id="room"></select>
+  <div style="display:flex;gap:10px"><div style="flex:1"><label for="age">Age</label><input id="age" type="number" min="18" max="99" inputmode="numeric" placeholder="18+"></div>
+  <div style="flex:1"><label for="gender">Gender (optional)</label><select id="gender"><option value="">Prefer not to say</option><option>Male</option><option>Female</option><option>Other</option></select></div></div>
   <label class="check"><input id="adult" type="checkbox"> I am 18 or older and agree to be respectful. No harassment, no sharing of personal details.</label>
+  <p class="small">We save your nickname, age, gender, IP address, device and login times for safety and legal compliance. By joining you agree to this.</p>
   <button class="go" id="enter">Join chat</button>
   <div id="error" role="alert"></div>
 </section>
@@ -90,7 +94,7 @@ form.pvt #msg{border:2px solid #222}
     <div id="reqs"></div>
     <div id="pmbar"></div>
     <div id="log" aria-live="polite"></div>
-    <form id="form"><input id="msg" maxlength="300" autocomplete="off" placeholder="Write a message"><button>Send</button></form>
+    <form id="form"><input id="msg" maxlength="300" autocomplete="off" placeholder="Write a message"><button type="button" id="attach" style="display:none" title="Send a photo or PDF">Attach</button><input type="file" id="file" hidden accept="image/jpeg,image/png,image/gif,image/webp,application/pdf"><button>Send</button></form>
   </main>
   <aside id="people"><h2 id="pcount">People</h2><div id="userlist"></div>
     <label class="check small"><input id="hide" type="checkbox"> Hide me from this list</label></aside>
@@ -115,7 +119,7 @@ fetch('/rooms').then(r => r.json()).then(list => {
   const saved = localStorage.getItem('nick'); if (saved) $('nick').value = saved;
 });
 
-$('enter').onclick = () => socket.emit('join', { nick: $('nick').value, adult: $('adult').checked, room: $('room').value });
+$('enter').onclick = () => socket.emit('join', { nick: $('nick').value, adult: $('adult').checked, room: $('room').value, age: $('age').value, gender: $('gender').value });
 socket.on('err', t => { $('error').textContent = t; if ($('app').style.display === 'grid') addSys(t); });
 
 socket.on('joined', d => {
@@ -167,6 +171,7 @@ function setTarget(t) {
   target = t; const bar = $('pmbar');
   bar.style.display = t ? 'block' : 'none'; bar.innerHTML = '';
   $('form').classList.toggle('pvt', !!t);
+  $('attach').style.display = t && !t.pending ? '' : 'none';
   $('msg').placeholder = !t ? 'Write a message' : t.pending ? 'Waiting for them to accept…' : `Private message to ${t.nick}`;
   if (t) {
     bar.append(t.pending ? `Waiting for ${t.nick} to accept. Nothing is sent until they do · ` : `Private chat with ${t.nick}. Only you two can see these messages · `);
@@ -291,6 +296,31 @@ $('cmute').onclick = () => { const t = call.stream.getAudioTracks()[0]; t.enable
 $('ccam').onclick = () => { const t = call.stream.getVideoTracks()[0]; if (!t) return; t.enabled = !t.enabled; $('ccam').textContent = t.enabled ? 'Camera off' : 'Camera on'; };
 $('crep').onclick = () => { if (!call) return; const reason = prompt('What happened?') || ''; socket.emit('report', { id: call.id, reason: 'CALL: ' + reason }); };
 
+// ---------- private files, announcements, disconnects ----------
+$('attach').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f || !target || target.pending) return;
+  if (f.size > 3e6) return addSys('File must be under 3 MB.');
+  socket.emit('file', { to: target.id, name: f.name, mime: f.type, data: await f.arrayBuffer() }, res => {
+    if (!res || !res.ok) return addSys(res ? res.err : 'Could not send file.');
+    addFile({ name: res.name, mime: f.type, ts: Date.now() }, f, true);
+  });
+};
+socket.on('file', m => { if (!blocked.has(m.fromNick)) addFile(m, new Blob([m.data], { type: m.mime }), false); });
+function addFile(m, blob, mine) {
+  const url = URL.createObjectURL(blob), d = document.createElement('div'), img = m.mime.startsWith('image/');
+  d.className = 'm pm' + (mine ? ' me' : '');
+  const b = document.createElement('b'); b.textContent = mine ? 'You (private)' : `${m.fromNick} (private)`; d.append(b);
+  if (img) { const i = document.createElement('img'); i.src = url; i.alt = m.name; if (!mine) { i.className = 'blur'; i.onclick = () => i.classList.remove('blur'); } d.append(i); }
+  const a = document.createElement('a'); a.href = url; a.download = m.name; a.textContent = m.name; d.append(a);
+  const tm = document.createElement('time'); tm.textContent = time(m.ts) + (img && !mine ? ' · tap the image to reveal' : ''); d.append(tm); push(d);
+}
+socket.on('announce', t => addSys('Announcement: ' + t));
+socket.on('disconnect', () => {
+  if (call) cleanup(); setTarget(null);
+  $('app').style.display = 'none'; $('login').style.display = 'block'; $('error').textContent = 'You were disconnected. Please join again.';
+});
 $('tr').onclick = () => $('rooms').classList.toggle('show');
 $('tu').onclick = () => $('people').classList.toggle('show');
 $('nick').addEventListener('keydown', e => { if (e.key === 'Enter') $('enter').click(); });
