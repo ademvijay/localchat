@@ -2,10 +2,11 @@ const express = require('express');
 const http = require('http');
 const fs = require('fs');
 const { Server } = require('socket.io');
+const { q, log, init, purge } = require('./db');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { maxHttpBufferSize: 1e5 });
+const io = new Server(server, { maxHttpBufferSize: 3.5e6 });
 app.use(express.static(__dirname + '/public'));
 app.get('/ice', (_, res) => {
   let s; try { s = JSON.parse(process.env.ICE_SERVERS || ''); } catch { s = [{ urls: 'stun:stun.l.google.com:19302' }]; }
@@ -27,7 +28,10 @@ const clean = t => t.replace(/\s+/g, ' ').trim().slice(0, 300)
 const roomUsers = r => [...users].filter(([, u]) => u.room === r).map(([id, u]) => ({ id, nick: u.nick, hidden: u.hidden }));
 const counts = () => Object.fromEntries(ROOMS.map(r => [r, roomUsers(r).length]));
 const push = r => { io.to(r).emit('users', roomUsers(r).filter(u => !u.hidden)); io.emit('counts', counts()); };
-const pairs = new Set(), reqs = new Map();
+const pairs = new Set(), reqs = new Map(), bans = new Set();
+const ipOf = s => String(s.handshake.headers['x-forwarded-for'] || s.handshake.address || '').split(',')[0].trim();
+const kick = (id, msg) => { const s = io.sockets.sockets.get(id); if (s) { s.emit('err', msg); s.disconnect(true); } };
+app.use('/admin', require('./admin')({ io, users, bans, q, log, kick }));
 const key = (a, b) => [a, b].sort().join('|');
 const sys = (r, text) => io.to(r).emit('system', text);
 
@@ -40,15 +44,26 @@ function enter(socket, room) {
 }
 
 io.on('connection', socket => {
-  socket.on('join', ({ nick, adult, room }) => {
+  const ip = ipOf(socket), ua = String(socket.handshake.headers['user-agent'] || '').slice(0, 200);
+  if (bans.has(ip)) { log('banned_attempt', ip, ua); socket.emit('err', 'You have been banned from this site.'); return socket.disconnect(true); }
+  socket.on('join', ({ nick, adult, room, age, gender }) => {
+    if (users.has(socket.id)) return;
     nick = String(nick || '').replace(/[^\w ]/g, '').trim().slice(0, 15);
     if (!adult) return socket.emit('err', 'You must confirm you are 18 or older.');
+    age = parseInt(age);
+    if (!(age >= 18 && age <= 99)) return socket.emit('err', 'Enter a valid age (18 or above).');
+    gender = ['Male', 'Female', 'Other'].includes(gender) ? gender : '';
     if (nick.length < 3) return socket.emit('err', 'Nickname must be 3-15 letters or numbers.');
     if (BAD.some(b => nick.toLowerCase().includes(b))) return socket.emit('err', 'Choose a different nickname.');
     if ([...users.values()].some(u => u.nick.toLowerCase() === nick.toLowerCase()))
       return socket.emit('err', 'That nickname is taken.');
-    users.set(socket.id, { nick, room: null, last: 0, hidden: false, call: null, blocked: new Set() });
-    enter(socket, ROOMS.includes(room) ? room : ROOMS[0]);
+    users.set(socket.id, { nick, room: null, last: 0, hidden: false, call: null, blocked: new Set(), ip, ua, age, gender, at: Date.now(), sid: null });
+    const first = ROOMS.includes(room) ? room : ROOMS[0];
+    q('INSERT INTO sessions (nick, age, gender, ip, ua, room, login_at) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
+      [nick, age, gender, ip, ua, first, new Date().toISOString()])
+      .then(r => { const u = users.get(socket.id); if (u && r[0]) u.sid = r[0].id; });
+    log('login', nick, `${ip} age ${age}`);
+    enter(socket, first);
   });
 
   socket.on('switch', room => { if (users.has(socket.id) && ROOMS.includes(room)) enter(socket, room); });
@@ -66,7 +81,7 @@ io.on('connection', socket => {
 
   socket.on('hide', v => { const u = users.get(socket.id); if (u) { u.hidden = !!v; push(u.room); } });
 
-  socket.on('block', id => { const u = users.get(socket.id); if (u && typeof id === 'string') u.blocked.add(id); });
+  socket.on('block', id => { const u = users.get(socket.id); if (u && typeof id === 'string') { u.blocked.add(id); const t = users.get(id); log('block', u.nick, t ? t.nick : id); } });
 
   socket.on('pm-request', ({ to }) => {
     const u = users.get(socket.id), v = users.get(to);
@@ -81,7 +96,7 @@ io.on('connection', socket => {
   socket.on('pm-reply', ({ to, ok }) => {
     const u = users.get(socket.id), v = users.get(to); if (!u || !v) return;
     if (ok) {
-      pairs.add(key(socket.id, to));
+      pairs.add(key(socket.id, to)); log('pm_start', u.nick, 'with ' + v.nick);
       socket.emit('pm-accepted', { id: to, nick: v.nick });
       io.to(to).emit('pm-accepted', { id: socket.id, nick: u.nick });
     } else io.to(to).emit('pm-declined', { id: socket.id, nick: u.nick });
@@ -112,7 +127,7 @@ io.on('connection', socket => {
     const u = users.get(socket.id), v = users.get(to);
     if (ok) {
       if (u.call || v.call) return socket.emit('call-end', { id: to });
-      u.call = to; v.call = socket.id;
+      u.call = to; v.call = socket.id; log('call_start', u.nick, 'with ' + v.nick);
     }
     io.to(to).emit('call-answer', { id: socket.id, ok: !!ok });
   });
@@ -125,21 +140,42 @@ io.on('connection', socket => {
   socket.on('call-end', to => {
     if (!okPair(socket.id, to)) return;
     const u = users.get(socket.id), v = users.get(to);
-    if (u.call === to) { u.call = null; v.call = null; }
+    if (u.call === to) { u.call = null; v.call = null; log('call_end', u.nick, 'with ' + v.nick); }
     io.to(to).emit('call-end', { id: socket.id });
+  });
+
+  // ---- private file sharing: relayed in memory only, never stored on the server ----
+  const MAGIC = { 'image/jpeg': [0xff, 0xd8, 0xff], 'image/png': [0x89, 0x50, 0x4e, 0x47], 'image/gif': [0x47, 0x49, 0x46, 0x38], 'application/pdf': [0x25, 0x50, 0x44, 0x46] };
+  socket.on('file', ({ to, name, mime, data } = {}, ack) => {
+    ack = typeof ack === 'function' ? ack : () => {};
+    const u = users.get(socket.id), v = users.get(to);
+    if (!u || !v || !okPair(socket.id, to)) return ack({ ok: false, err: 'Accept a private chat first.' });
+    if (!Buffer.isBuffer(data) || data.length > 3e6) return ack({ ok: false, err: 'File must be under 3 MB.' });
+    if (Date.now() - (u.lastFile || 0) < 5000) return ack({ ok: false, err: 'Please wait a few seconds between files.' });
+    const sig = MAGIC[mime];
+    const webp = mime === 'image/webp' && data.slice(0, 4).toString() === 'RIFF' && data.slice(8, 12).toString() === 'WEBP';
+    if (!webp && !(sig && sig.every((b, i) => data[i] === b))) return ack({ ok: false, err: 'Only JPG, PNG, GIF, WebP images and PDF files are allowed.' });
+    u.lastFile = Date.now();
+    const f = String(name || 'file').replace(/[^\w.\- ]/g, '').slice(0, 60) || 'file';
+    log('file', u.nick, `to ${v.nick}: ${f} ${mime} ${data.length}B`);
+    io.to(to).emit('file', { from: socket.id, fromNick: u.nick, name: f, mime, data, ts: Date.now() });
+    ack({ ok: true, name: f });
   });
 
   socket.on('report', ({ id, reason }) => {
     const u = users.get(socket.id), v = users.get(id); if (!u || !v) return;
-    const line = JSON.stringify({ at: new Date().toISOString(), by: u.nick, against: v.nick, room: v.room,
-      reason: String(reason || '').slice(0, 200), recent: history[v.room].filter(m => m.id === id).slice(-5) });
-    fs.appendFile('reports.log', line + '\n', () => {});
+    const ev = history[v.room].filter(m => m.id === id).slice(-5).map(m => `${new Date(m.ts).toISOString()} ${m.nick}: ${m.text}`).join('\n');
+    q('INSERT INTO reports (at, by_nick, against_nick, against_ip, room, reason, evidence, status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+      [new Date().toISOString(), u.nick, v.nick, v.ip, v.room, String(reason || '').slice(0, 200), ev, 'open']);
+    log('report', u.nick, `against ${v.nick}`);
     socket.emit('system-private', 'Report received. Thank you.');
   });
 
   socket.on('disconnect', () => {
     const u = users.get(socket.id); if (!u) return;
     if (u.call) { const o = users.get(u.call); if (o) o.call = null; io.to(u.call).emit('call-end', { id: socket.id }); }
+    if (u.sid) q('UPDATE sessions SET logout_at = $1 WHERE id = $2', [new Date().toISOString(), u.sid]);
+    log('logout', u.nick, `online ${Math.round((Date.now() - u.at) / 60000)} min`);
     users.delete(socket.id);
     for (const k of [...pairs]) if (k.split('|').includes(socket.id)) pairs.delete(k);
     for (const k of [...reqs.keys()]) if (k.split('>').includes(socket.id)) reqs.delete(k);
@@ -147,4 +183,9 @@ io.on('connection', socket => {
   });
 });
 
-server.listen(process.env.PORT || 3000, () => console.log('LocalChat running'));
+const DAYS = parseInt(process.env.RETENTION_DAYS) || 180;
+init().then(async () => {
+  (await q('SELECT ip FROM bans')).forEach(b => bans.add(b.ip));
+  purge(DAYS); setInterval(() => purge(DAYS), 864e5);
+  server.listen(process.env.PORT || 3000, () => console.log('LocalChat running'));
+}).catch(e => { console.error('Database setup failed:', e.message); process.exit(1); });
