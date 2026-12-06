@@ -33,9 +33,15 @@ aside h2{font-size:.95rem;margin:6px 8px 8px;color:var(--mute);font-weight:600}
 .room.on{background:var(--accent);color:#fff}
 .room small{opacity:.75}
 main{display:flex;flex-direction:column}
-header{padding:12px 16px;border-bottom:1px solid var(--line);font-weight:800;font-size:1.1rem;display:flex;gap:10px;align-items:center}
-header .tabs{display:none;margin-left:auto;gap:6px}
-header .tabs button{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:none}
+header{padding:12px 16px;border-bottom:1px solid var(--line);font-weight:800;font-size:1.1rem;display:flex;gap:10px;align-items:center;flex-wrap:wrap;position:relative;z-index:6;background:var(--panel)}
+header .tabs{display:none;gap:6px}
+header .tabs button,#roomtools button,#filterbtn{padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:none;font-weight:600;font-size:.95rem}
+#roomtools{display:flex;gap:6px}#roomtools button{background:var(--accent);color:#fff;border-color:var(--accent)}
+#filterbtn{margin-left:auto}#filterbtn.on{background:var(--mark);color:#222;border-color:var(--mark)}
+#fpanel{display:none;position:fixed;top:calc(56px + env(safe-area-inset-top));right:232px;z-index:12;width:min(280px,calc(100vw - 24px));padding:6px 16px 16px;background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 24px #0004}
+#fpanel .row{display:flex;gap:8px}#fpanel .row input{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+#fpanel .acts{display:flex;gap:8px;margin-top:14px}#fpanel .acts button{flex:1;padding:9px;border:1px solid var(--line);border-radius:8px;background:none;font-weight:600}
+.user small{opacity:.7;margin-left:8px;white-space:nowrap}
 #log{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:6px}
 .m{max-width:min(520px,88%);padding:8px 12px;border-radius:12px;background:var(--bg);overflow-wrap:anywhere}
 .m b{cursor:pointer;color:var(--accent);margin-right:6px}
@@ -60,13 +66,53 @@ form button{padding:0 20px;background:var(--accent);color:#fff;border:0;border-r
 #callui .ctl button{padding:12px 18px;border:0;border-radius:999px;background:#ffffff30;color:#fff;font-weight:600}
 #callui .ctl .end{background:#dc2626}
 .callbtn{margin-left:8px;padding:2px 10px;border:1px solid #222;border-radius:6px;background:#fff;color:#222;font-weight:600}
-form.pvt{background:var(--mark)}
-form.pvt #msg{border:2px solid #222}
-#pmbar{display:none;padding:6px 16px;background:var(--mark);color:#222;font-size:.9rem}
+/* ---- private chat popup windows ---- */
+#pmwins{position:fixed;right:12px;bottom:0;display:flex;flex-direction:row-reverse;align-items:flex-end;gap:10px;z-index:8;pointer-events:none;max-width:calc(100vw - 24px)}
+#log,#form{margin-right:var(--pwr,0px)}
+.pw{pointer-events:auto;width:310px;height:430px;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-bottom:0;border-radius:12px 12px 0 0;box-shadow:0 -4px 24px #0004;overflow:hidden}
+.pw.min{height:auto}.pw.min .pwlog,.pw.min .pwf{display:none}
+.pwh{display:flex;align-items:center;gap:6px;padding:8px 10px;background:var(--mark);color:#222;cursor:pointer;flex-wrap:wrap}
+.pwh .pwt{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.15}.pwh b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pwh small{font-size:.72rem;opacity:.8}
+.pwa{display:flex;gap:4px}.pwa button{padding:3px 8px;border:1px solid #2226;border-radius:6px;background:#fff;color:#222;font-weight:600;font-size:.8rem}
+.pwa button:disabled{opacity:.4;cursor:not-allowed}
+.pw.new .pwh{animation:blink 1s 4}@keyframes blink{50%{background:#fff}}
+.pwlog{flex:1;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:6px}
+.pwf{display:flex;gap:6px;padding:8px;border-top:1px solid var(--line)}
+.pwf input[type=text]{flex:1;min-width:0;padding:9px;border-radius:8px}
+.pwf button{padding:0 12px;border:0;border-radius:8px;background:var(--accent);color:#fff;font-weight:700}
+.pwf button.att{background:none;color:var(--ink);border:1px solid var(--line);font-weight:600}.pwf button:disabled{opacity:.4}
+/* ---- marketplace / real estate / travel overlay ---- */
+#mk{display:none;position:fixed;inset:0;z-index:15;background:var(--bg);flex-direction:column;padding-top:env(safe-area-inset-top)}
+.mkh{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap}
+.mkh>b{font-size:1.1rem}.mktabs{display:flex;gap:6px;flex-wrap:wrap;flex:1}
+.mktabs button,.mkx,.btn{padding:8px 14px;border:1px solid var(--line);border-radius:8px;background:none;font-weight:600}
+.mktabs button.on,.btn.pri{background:var(--accent);color:#fff;border-color:var(--accent)}.btn.pri{font-weight:700}.btn.warn{color:#c2410c}
+.btn:disabled{opacity:.5;cursor:wait}a.btn{display:inline-block;text-decoration:none;color:inherit}a.btn.pri{color:#fff}
+.mkb{flex:1;overflow-y:auto;padding:14px;width:100%;max-width:1000px;margin:0 auto;padding-bottom:calc(24px + env(safe-area-inset-bottom))}
+.mkf{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;padding:0;border:0}.mkf>*{flex:1 1 130px;min-width:0}
+.mkb input[type=text],.mkb input[type=number],.mkb input[type=date],.mkb input[type=search],.mkb textarea,.mkb select{padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);width:100%;font:inherit}
+.mkb textarea{min-height:90px;resize:vertical}.mkb label{margin:12px 0 5px}
+.mkgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
+.mkc{display:flex;flex-direction:column;text-align:left;padding:0;border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden}
+.mkc img,.mkc .mkph{width:100%;height:150px;object-fit:cover;background:var(--bg);display:flex;align-items:center;justify-content:center;color:var(--mute)}
+.mkc-b{padding:10px;display:flex;flex-direction:column;gap:3px}.mkc-b b{font-size:1.1rem}.mkc-b small{color:var(--mute)}
+.mkcard{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+.mkcard h3{margin:0 0 6px}.mkrow{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--line)}.mkrow:last-child{border:0}
+.mkd{display:none;position:fixed;inset:0;z-index:16;background:#000a;overflow-y:auto;padding:14px}
+.mkd>div{max-width:720px;margin:0 auto;background:var(--panel);border-radius:14px;padding:16px}
+.mkmedia{display:flex;gap:8px;overflow-x:auto;padding-bottom:8px;margin-bottom:8px}.mkmedia img,.mkmedia video{height:250px;max-width:88%;border-radius:10px;flex:none;background:#000;object-fit:contain}
+.badge{display:inline-block;padding:1px 9px;border-radius:999px;background:var(--me);font-size:.75rem;font-weight:600;margin-right:6px}
+.mkmsg{margin:10px 0;padding:10px 12px;border-radius:8px;background:var(--bg)}.mkmsg.err{color:#c2410c}
+.mkpay{display:flex;gap:16px;flex-wrap:wrap;align-items:center}.mkpay img{width:200px;height:200px;border-radius:8px;background:#fff}
+.mkchips{display:flex;gap:8px;flex-wrap:wrap}.mkthumbs{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.mkthumbs img,.mkthumbs video{width:90px;height:90px;object-fit:cover;border-radius:8px}
 @media(max-width:760px){
  #app{grid-template-columns:1fr}
  aside{display:none}aside.show{display:block;position:fixed;inset:0;z-index:5;background:var(--panel);padding-top:60px}
  header .tabs{display:flex}
+ #fpanel{right:12px}
+ #log,#form{margin-right:0!important}
+ #pmwins{left:0;right:0;max-width:none;flex-direction:column;align-items:stretch;gap:0}
+ .pw{width:100%;border-radius:0}.pw:not(.min){position:fixed;inset:0;height:auto;border:0;z-index:9;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
 }
 @media (prefers-reduced-motion:no-preference){.m{animation:in .15s ease-out}@keyframes in{from{opacity:0;transform:translateY(4px)}}}
 </style>
@@ -90,11 +136,10 @@ form.pvt #msg{border:2px solid #222}
 <div id="app">
   <aside id="rooms"><h2>Rooms</h2><div id="roomlist"></div></aside>
   <main>
-    <header><span id="title"></span><span class="tabs"><button id="tr">Rooms</button><button id="tu">People</button></span></header>
+    <header><span id="title"></span><span id="roomtools"></span><button id="filterbtn" type="button" aria-haspopup="dialog">Filter</button><span class="tabs"><button id="tr">Rooms</button><button id="tu">People</button></span></header>
     <div id="reqs"></div>
-    <div id="pmbar"></div>
     <div id="log" aria-live="polite"></div>
-    <form id="form"><input id="msg" maxlength="300" autocomplete="off" placeholder="Write a message"><button type="button" id="attach" style="display:none" title="Send a photo or PDF">Attach</button><input type="file" id="file" hidden accept="image/jpeg,image/png,image/gif,image/webp,application/pdf"><button>Send</button></form>
+    <form id="form"><input id="msg" maxlength="300" autocomplete="off" placeholder="Write a message"><button>Send</button></form>
   </main>
   <aside id="people"><h2 id="pcount">People</h2><div id="userlist"></div>
     <label class="check small"><input id="hide" type="checkbox"> Hide me from this list</label></aside>
@@ -105,225 +150,18 @@ form.pvt #msg{border:2px solid #222}
   <div class="ctl"><button id="cmute">Mute</button><button id="ccam">Camera off</button><button id="crep">Report</button><button id="cend" class="end">End call</button></div>
 </div>
 <div id="menu"></div>
+<div id="fpanel" role="dialog" aria-label="Filter people">
+  <label for="fg">Gender</label>
+  <select id="fg"><option value="">Everyone</option><option>Male</option><option>Female</option><option>Other</option></select>
+  <label>Age</label>
+  <div class="row"><input id="fmin" type="number" min="18" max="99" inputmode="numeric" placeholder="From" aria-label="Minimum age"><input id="fmax" type="number" min="18" max="99" inputmode="numeric" placeholder="To" aria-label="Maximum age"></div>
+  <div class="acts"><button id="freset" type="button">Reset</button><button id="fclose" type="button">Done</button></div>
+  <p class="small" style="margin:10px 0 0">Filters the People list. Anyone who has not shared the selected detail is hidden while a filter is on.</p>
+</div>
+<div id="pmwins"></div>
 
 <script src="/socket.io/socket.io.js"></script>
-<script>
-const $ = id => document.getElementById(id);
-const socket = io();
-const blocked = new Set(JSON.parse(localStorage.getItem('blocked') || '[]'));
-const allowed = new Map();
-let me = {}, room = '', target = null, users = [];
-
-fetch('/rooms').then(r => r.json()).then(list => {
-  $('room').innerHTML = list.map(r => `<option>${r}</option>`).join('');
-  const saved = localStorage.getItem('nick'); if (saved) $('nick').value = saved;
-});
-
-$('enter').onclick = () => socket.emit('join', { nick: $('nick').value, adult: $('adult').checked, room: $('room').value, age: $('age').value, gender: $('gender').value });
-socket.on('err', t => { $('error').textContent = t; if ($('app').style.display === 'grid') addSys(t); });
-
-socket.on('joined', d => {
-  me = { id: socket.id, nick: $('nick').value.trim() }; localStorage.setItem('nick', me.nick);
-  room = d.room; $('login').style.display = 'none'; $('app').style.display = 'grid';
-  $('title').textContent = room; $('log').innerHTML = ''; setTarget(null);
-  d.history.forEach(addMsg); document.querySelectorAll('aside').forEach(a => a.classList.remove('show'));
-  markRoom();
-});
-
-function time(ts) { return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
-function push(el) { const l = $('log'), near = l.scrollHeight - l.scrollTop - l.clientHeight < 80; l.appendChild(el); if (near) l.scrollTop = l.scrollHeight; }
-function addMsg(m, pm) {
-  if (blocked.has(m.nick || m.fromNick)) return;
-  const d = document.createElement('div'), mine = (m.id || m.from) === socket.id;
-  d.className = 'm' + (mine ? ' me' : '') + (pm ? ' pm' : '');
-  const b = document.createElement('b'); b.textContent = pm ? (mine ? `To ${m.toNick}` : `${m.fromNick} (private)`) : m.nick;
-  if (!mine) b.onclick = e => openMenu(e, m.id || m.from, m.nick || m.fromNick);
-  const t = document.createElement('span'); t.textContent = m.text;
-  const tm = document.createElement('time'); tm.textContent = time(m.ts);
-  d.append(b, t, tm); push(d);
-}
-function addSys(t) { const d = document.createElement('div'); d.className = 'sys'; d.textContent = t; push(d); }
-socket.on('msg', m => addMsg(m)); socket.on('pm', m => addMsg(m, true));
-socket.on('system', addSys); socket.on('system-private', addSys);
-
-socket.on('counts', c => { window.counts = c; renderRooms(); });
-function renderRooms() {
-  const c = window.counts || {};
-  $('roomlist').innerHTML = '';
-  Object.keys(c).forEach(r => {
-    const b = document.createElement('button'); b.className = 'room' + (r === room ? ' on' : '');
-    b.innerHTML = `<span></span><small>${c[r]}</small>`; b.firstChild.textContent = r;
-    b.onclick = () => socket.emit('switch', r); $('roomlist').appendChild(b);
-  });
-}
-function markRoom() { renderRooms(); }
-
-socket.on('users', list => { users = list; renderUsers(); });
-function renderUsers() {
-  const list = users; $('pcount').textContent = `People here (${list.length})`; $('userlist').innerHTML = '';
-  list.filter(u => u.id !== socket.id && !blocked.has(u.nick)).forEach(u => {
-    const b = document.createElement('button'); b.className = 'user'; b.textContent = u.nick;
-    b.onclick = e => openMenu(e, u.id, u.nick); $('userlist').appendChild(b);
-  });
-}
-
-function setTarget(t) {
-  target = t; const bar = $('pmbar');
-  bar.style.display = t ? 'block' : 'none'; bar.innerHTML = '';
-  $('form').classList.toggle('pvt', !!t);
-  $('attach').style.display = t && !t.pending ? '' : 'none';
-  $('msg').placeholder = !t ? 'Write a message' : t.pending ? 'Waiting for them to accept…' : `Private message to ${t.nick}`;
-  if (t) {
-    bar.append(t.pending ? `Waiting for ${t.nick} to accept. Nothing is sent until they do · ` : `Private chat with ${t.nick}. Only you two can see these messages · `);
-    const x = document.createElement('a'); x.href = '#'; x.textContent = 'back to room';
-    x.onclick = e => { e.preventDefault(); setTarget(null); }; bar.append(x);
-    if (!t.pending) [['Voice call', false], ['Video call', true]].forEach(([l, v]) => {
-      const b = document.createElement('button'); b.className = 'callbtn'; b.textContent = l; b.onclick = () => startCall(v); bar.append(b); });
-  }
-}
-function openMenu(e, id, nick) {
-  e.stopPropagation(); const m = $('menu'); m.innerHTML = '';
-  const add = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { m.style.display = 'none'; fn(); }; m.appendChild(b); };
-  add('Message privately', () => {
-    document.querySelectorAll('aside').forEach(a => a.classList.remove('show'));
-    if (allowed.has(id)) { setTarget({ id, nick }); $('msg').focus(); }
-    else { socket.emit('pm-request', { to: id }); setTarget({ id, nick, pending: true }); addSys(`Private chat request sent to ${nick}`); }
-  });
-  add('Block', () => { blocked.add(nick); socket.emit('block', id); localStorage.setItem('blocked', JSON.stringify([...blocked])); renderUsers(); addSys(`${nick} blocked`); });
-  add('Report', () => { const reason = prompt('What happened?') || ''; socket.emit('report', { id, reason }); });
-  m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 190) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - 140) + 'px';
-}
-document.addEventListener('click', () => $('menu').style.display = 'none');
-
-$('form').onsubmit = e => {
-  e.preventDefault(); const v = $('msg').value.trim(); if (!v) return;
-  if (target && target.pending) return addSys(`Wait for ${target.nick} to accept first. Your message was not sent.`);
-  target ? socket.emit('pm', { to: target.id, text: v }) : socket.emit('msg', v);
-  $('msg').value = '';
-};
-socket.on('pm-request', r => {
-  if (blocked.has(r.nick)) return;
-  const d = document.createElement('div'); d.className = 'req';
-  const btn = (label, ok) => { const b = document.createElement('button'); b.textContent = label;
-    b.onclick = () => { socket.emit('pm-reply', { to: r.id, ok }); d.remove(); }; return b; };
-  d.append(`${r.nick} wants to chat privately `, btn('Accept', true), btn('Decline', false));
-  $('reqs').appendChild(d);
-});
-socket.on('pm-declined', p => { if (target && target.id === p.id) setTarget(null); addSys(`${p.nick} declined your private chat request.`); });
-socket.on('pm-accepted', p => { allowed.set(p.id, p.nick); setTarget(p); $('msg').focus(); });
-$('hide').onchange = e => socket.emit('hide', e.target.checked);
-// ---------- voice / video calls ----------
-let call = null, iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
-fetch('/ice').then(r => r.json()).then(s => iceServers = s).catch(() => {});
-const media = v => navigator.mediaDevices.getUserMedia({ audio: true, video: v ? { facingMode: 'user' } : false });
-
-function showCall(label, video) {
-  $('callui').style.display = 'block'; $('callname').textContent = label;
-  $('local').srcObject = call.stream; $('local').style.display = video ? 'block' : 'none';
-  $('ccam').style.display = video ? '' : 'none'; $('cmute').textContent = 'Mute'; $('ccam').textContent = 'Camera off';
-}
-function mkPeer(id, stream) {
-  const pc = new RTCPeerConnection({ iceServers });
-  stream.getTracks().forEach(t => pc.addTrack(t, stream));
-  pc.onicecandidate = e => e.candidate && socket.emit('signal', { to: id, data: { ice: e.candidate } });
-  pc.ontrack = e => { $('remote').srcObject = e.streams[0]; };
-  pc.onconnectionstatechange = () => {
-    if (!call || call.pc !== pc) return;
-    if (pc.connectionState === 'connected') $('callname').textContent = call.nick;
-    if (pc.connectionState === 'failed') { addSys('Call could not connect. Your network may need a TURN relay.'); endCall(true); }
-  };
-  return pc;
-}
-function cleanup() {
-  if (!call) return;
-  if (call.pc) call.pc.close();
-  call.stream.getTracks().forEach(t => t.stop());
-  call = null; $('callui').style.display = 'none'; $('remote').srcObject = null; $('local').srcObject = null;
-}
-function endCall(notify) { if (!call) return; if (notify) socket.emit('call-end', call.id); cleanup(); }
-
-async function startCall(video) {
-  if (call || !target || target.pending) return;
-  try {
-    const stream = await media(video);
-    call = { id: target.id, nick: target.nick, video, stream, ice: [] };
-    showCall(`Calling ${target.nick}…`, video);
-    socket.emit('call-invite', { to: target.id, video });
-  } catch { addSys('Allow microphone' + (video ? ' and camera' : '') + ' access in your browser to make calls.'); }
-}
-socket.on('call-invite', r => {
-  if (blocked.has(r.nick) || call) return socket.emit('call-answer', { to: r.id, ok: false });
-  const d = document.createElement('div'); d.className = 'req'; d.dataset.call = r.id;
-  const btn = (label, yes) => { const b = document.createElement('button'); b.textContent = label;
-    b.onclick = () => yes ? acceptCall(r, d) : (socket.emit('call-answer', { to: r.id, ok: false }), d.remove()); return b; };
-  d.append(`${r.nick} is calling (${r.video ? 'video' : 'voice'}) `, btn('Answer', true), btn('Decline', false));
-  $('reqs').appendChild(d);
-});
-async function acceptCall(r, d) {
-  d.remove();
-  if (call) return socket.emit('call-answer', { to: r.id, ok: false });
-  try {
-    const stream = await media(r.video);
-    call = { id: r.id, nick: r.nick, video: r.video, stream, ice: [] };
-    call.pc = mkPeer(r.id, stream); showCall(r.nick, r.video);
-    socket.emit('call-answer', { to: r.id, ok: true });
-  } catch { socket.emit('call-answer', { to: r.id, ok: false }); addSys('Allow microphone/camera access to take calls.'); }
-}
-socket.on('call-answer', async p => {
-  if (!call || call.id !== p.id || call.pc) return;
-  if (!p.ok) { addSys(`${call.nick} declined the call.`); return cleanup(); }
-  call.pc = mkPeer(p.id, call.stream);
-  const o = await call.pc.createOffer(); await call.pc.setLocalDescription(o);
-  socket.emit('signal', { to: p.id, data: { sdp: call.pc.localDescription } });
-});
-socket.on('signal', async ({ from, data }) => {
-  if (!call || call.id !== from || !call.pc) return;
-  const pc = call.pc;
-  try {
-    if (data.sdp) {
-      await pc.setRemoteDescription(data.sdp);
-      for (const c of call.ice) await pc.addIceCandidate(c); call.ice = [];
-      if (data.sdp.type === 'offer') { const a = await pc.createAnswer(); await pc.setLocalDescription(a); socket.emit('signal', { to: from, data: { sdp: pc.localDescription } }); }
-    } else if (data.ice) pc.remoteDescription ? await pc.addIceCandidate(data.ice) : call.ice.push(data.ice);
-  } catch (e) { console.error(e); }
-});
-socket.on('call-end', p => {
-  document.querySelectorAll('.req').forEach(el => { if (el.dataset.call === p.id) el.remove(); });
-  if (call && call.id === p.id) { addSys(`Call with ${call.nick} ended.`); cleanup(); }
-});
-$('cend').onclick = () => endCall(true);
-$('cmute').onclick = () => { const t = call.stream.getAudioTracks()[0]; t.enabled = !t.enabled; $('cmute').textContent = t.enabled ? 'Mute' : 'Unmute'; };
-$('ccam').onclick = () => { const t = call.stream.getVideoTracks()[0]; if (!t) return; t.enabled = !t.enabled; $('ccam').textContent = t.enabled ? 'Camera off' : 'Camera on'; };
-$('crep').onclick = () => { if (!call) return; const reason = prompt('What happened?') || ''; socket.emit('report', { id: call.id, reason: 'CALL: ' + reason }); };
-
-// ---------- private files, announcements, disconnects ----------
-$('attach').onclick = () => $('file').click();
-$('file').onchange = async e => {
-  const f = e.target.files[0]; e.target.value = '';
-  if (!f || !target || target.pending) return;
-  if (f.size > 3e6) return addSys('File must be under 3 MB.');
-  socket.emit('file', { to: target.id, name: f.name, mime: f.type, data: await f.arrayBuffer() }, res => {
-    if (!res || !res.ok) return addSys(res ? res.err : 'Could not send file.');
-    addFile({ name: res.name, mime: f.type, ts: Date.now() }, f, true);
-  });
-};
-socket.on('file', m => { if (!blocked.has(m.fromNick)) addFile(m, new Blob([m.data], { type: m.mime }), false); });
-function addFile(m, blob, mine) {
-  const url = URL.createObjectURL(blob), d = document.createElement('div'), img = m.mime.startsWith('image/');
-  d.className = 'm pm' + (mine ? ' me' : '');
-  const b = document.createElement('b'); b.textContent = mine ? 'You (private)' : `${m.fromNick} (private)`; d.append(b);
-  if (img) { const i = document.createElement('img'); i.src = url; i.alt = m.name; if (!mine) { i.className = 'blur'; i.onclick = () => i.classList.remove('blur'); } d.append(i); }
-  const a = document.createElement('a'); a.href = url; a.download = m.name; a.textContent = m.name; d.append(a);
-  const tm = document.createElement('time'); tm.textContent = time(m.ts) + (img && !mine ? ' · tap the image to reveal' : ''); d.append(tm); push(d);
-}
-socket.on('announce', t => addSys('Announcement: ' + t));
-socket.on('disconnect', () => {
-  if (call) cleanup(); setTarget(null);
-  $('app').style.display = 'none'; $('login').style.display = 'block'; $('error').textContent = 'You were disconnected. Please join again.';
-});
-$('tr').onclick = () => $('rooms').classList.toggle('show');
-$('tu').onclick = () => $('people').classList.toggle('show');
-$('nick').addEventListener('keydown', e => { if (e.key === 'Enter') $('enter').click(); });
-</script>
+<script src="/app.js"></script>
+<script src="/market.js"></script>
 </body>
 </html>
