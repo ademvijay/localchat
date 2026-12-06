@@ -2,18 +2,24 @@
 const express = require('express');
 const crypto = require('crypto');
 const path = require('path');
+const sec = require('./security');
 
-module.exports = ({ io, users, bans, q, log, kick }) => {
+module.exports = ({ io, users, bans, q, log, kick, market }) => {
   const r = express.Router();
   const U = process.env.ADMIN_USER, P = process.env.ADMIN_PASS;
+  const weak = !!P && sec.weakPassword(P);
+  if (weak) console.warn('SECURITY: ADMIN_PASS is too weak (needs 12+ characters, not a common word). The admin page is DISABLED until you set a stronger one.');
   const fails = new Map(), seen = new Map();
   const same = (a, b) => crypto.timingSafeEqual(
     crypto.createHash('sha256').update(a).digest(), crypto.createHash('sha256').update(b).digest());
   const lim = (v, d = 200) => Math.min(parseInt(v) || d, 1000);
 
+  r.use((req, res, next) => { res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' }); next(); });
+  r.use(sec.sameOriginOnly);   // other websites cannot make your logged-in browser change anything
   r.use((req, res, next) => {
     if (!U || !P) return res.status(503).send('Admin is disabled. Set ADMIN_USER and ADMIN_PASS environment variables.');
-    const ip = (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+    if (weak) return res.status(503).send('Admin is disabled: ADMIN_PASS is too weak. Use at least 12 characters (a random passphrase is best).');
+    const ip = sec.ipOfReq(req);   // not X-Forwarded-For directly: clients can forge it to dodge the lockout
     const f = fails.get(ip) || { n: 0, t: Date.now() };
     if (Date.now() - f.t > 15 * 60e3) { f.n = 0; f.t = Date.now(); }
     if (f.n >= 5) return res.status(429).send('Too many failed attempts. Try again in 15 minutes.');
@@ -32,6 +38,7 @@ module.exports = ({ io, users, bans, q, log, kick }) => {
   r.use(express.json({ limit: '10kb' }));
 
   r.get('/', (_, res) => res.sendFile(path.join(__dirname, 'private', 'admin.html')));
+  r.get('/app.js', (_, res) => res.sendFile(path.join(__dirname, 'private', 'admin-app.js')));
 
   r.get('/api/live', (_, res) => res.json([...users].map(([id, u]) =>
     ({ id, nick: u.nick, room: u.room, age: u.age, gender: u.gender, ip: u.ip, since: u.at }))));
@@ -93,6 +100,76 @@ module.exports = ({ io, users, bans, q, log, kick }) => {
     if (!text) return res.status(400).json({ error: 'Message is empty.' });
     io.emit('announce', text); log('broadcast', 'admin', text);
     res.json({ ok: true });
+  });
+
+  // ---------------- marketplace / real estate / travel ----------------
+  const num = v => parseInt(v);
+  const txt = (v, n) => String(v ?? '').replace(/[\u0000-\u001f<>]/g, ' ').trim().slice(0, n);
+
+  r.get('/api/posters', async (_, res) => res.json(await q('SELECT id, at, name, phone, city, upi, ip, status FROM posters ORDER BY id DESC LIMIT 500')));
+  r.post('/api/poster-status', async (req, res) => {
+    const st = ['approved', 'rejected', 'suspended', 'pending'].includes(req.body.status) ? req.body.status : null;
+    if (!st) return res.status(400).json({ error: 'Invalid status.' });
+    await q('UPDATE posters SET status = $1 WHERE id = $2', [st, num(req.body.id)]);
+    log('poster_' + st, 'admin', '#' + num(req.body.id));
+    res.json({ ok: true });
+  });
+
+  r.get('/api/listings', async (_, res) => {
+    const rows = await q('SELECT l.id, l.at, l.kind, l.title, l.descr, l.price, l.city, l.category, l.meta, l.status, l.poster_id, po.name AS poster FROM listings l LEFT JOIN posters po ON po.id = l.poster_id ORDER BY l.id DESC LIMIT 300');
+    const media = await q('SELECT id, listing_id, mime FROM media WHERE listing_id IS NOT NULL ORDER BY at');
+    res.json(rows.map(l => ({ ...l, media: media.filter(m => m.listing_id === l.id).map(m => ({ id: m.id, mime: m.mime })) })));
+  });
+  r.post('/api/listing-status', async (req, res) => {
+    const st = ['active', 'pending', 'removed'].includes(req.body.status) ? req.body.status : null;
+    if (!st) return res.status(400).json({ error: 'Invalid status.' });
+    await q('UPDATE listings SET status = $1 WHERE id = $2', [st, num(req.body.id)]);
+    log('listing_' + st, 'admin', '#' + num(req.body.id));
+    res.json({ ok: true });
+  });
+
+  r.get('/api/orders', async (_, res) => res.json((await q(
+    `SELECT o.id, o.at, o.ref, o.buyer_nick, o.amount, o.fee, o.utr, o.status, o.payout_ref, o.note, l.title, po.name AS seller, po.upi AS seller_upi, po.phone AS seller_phone
+     FROM orders o LEFT JOIN listings l ON l.id = o.listing_id LEFT JOIN posters po ON po.id = o.poster_id ORDER BY o.id DESC LIMIT 300`))
+    .map(o => ({ ...o, payout: o.amount - o.fee }))));
+  r.post('/api/order-status', async (req, res) => {
+    const o = (await q('SELECT * FROM orders WHERE id = $1', [num(req.body.id)]))[0];
+    if (!o) return res.status(404).json({ error: 'Order not found.' });
+    const to = String(req.body.status), ok = { awaiting_payment: ['cancelled'], payment_submitted: ['paid', 'cancelled'], paid: ['settled', 'cancelled'] };
+    if (!(ok[o.status] || []).includes(to)) return res.status(400).json({ error: `Cannot change ${o.status} to ${to}.` });
+    const payout = txt(req.body.payout_ref, 60), note = txt(req.body.note, 200);
+    if (to === 'settled' && !payout) return res.status(400).json({ error: 'Enter the payout reference (UTR) of the transfer to the seller.' });
+    await q('UPDATE orders SET status = $1, payout_ref = $2, note = $3 WHERE id = $4', [to, payout || o.payout_ref, note || o.note, o.id]);
+    if (to === 'paid') await q("UPDATE listings SET status = 'sold' WHERE id = $1", [o.listing_id]);
+    log('order_' + to, 'admin', `${o.ref} Rs ${o.amount}`);
+    if (market) market.notifyOrder(o.ref);
+    res.json({ ok: true });
+  });
+
+  r.get('/api/enquiries', async (_, res) => res.json(await q(
+    `SELECT e.id, e.at, e.nick, e.phone, e.message, e.status, e.listing_id, l.title, l.kind, po.name AS poster, po.phone AS poster_phone
+     FROM enquiries e LEFT JOIN listings l ON l.id = e.listing_id LEFT JOIN posters po ON po.id = l.poster_id ORDER BY e.id DESC LIMIT 300`)));
+  r.post('/api/enquiry-status', async (req, res) => {
+    const st = ['new', 'contacted', 'closed'].includes(req.body.status) ? req.body.status : null;
+    if (!st) return res.status(400).json({ error: 'Invalid status.' });
+    await q('UPDATE enquiries SET status = $1 WHERE id = $2', [st, num(req.body.id)]);
+    res.json({ ok: true });
+  });
+
+  r.get('/api/trips', async (_, res) => res.json(await q('SELECT id, at, ref, nick, age, gender, destination, start_date, end_date, people, budget, notes, phone, status, group_name, admin_note FROM trips ORDER BY id DESC LIMIT 500')));
+  // Bulk update: put many requests into one group at once, and send each traveller a note (shown in the app).
+  r.post('/api/trip-update', async (req, res) => {
+    const ids = (Array.isArray(req.body.ids) ? req.body.ids : []).map(num).filter(Number.isInteger).slice(0, 200);
+    if (!ids.length) return res.status(400).json({ error: 'No trip requests selected.' });
+    const st = ['new', 'grouped', 'contacted', 'closed'].includes(req.body.status) ? req.body.status : 'grouped';
+    const group = txt(req.body.group_name, 60), note = txt(req.body.admin_note, 300);
+    const rows = await q(`SELECT id, ref, group_name, admin_note FROM trips WHERE id IN (${ids.join(',')})`);
+    for (const t of rows) {
+      await q('UPDATE trips SET status = $1, group_name = $2, admin_note = $3 WHERE id = $4', [st, group || t.group_name, note || t.admin_note, t.id]);
+      if (market) market.notifyTrip(t.ref);
+    }
+    log('trip_group', 'admin', `${rows.length} request(s) -> ${st} ${group}`);
+    res.json({ ok: true, updated: rows.length });
   });
   return r;
 };
