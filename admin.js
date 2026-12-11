@@ -8,6 +8,7 @@ module.exports = ({ io, users, bans, q, log, kick, market }) => {
   const r = express.Router();
   const U = process.env.ADMIN_USER, P = process.env.ADMIN_PASS;
   const weak = !!P && sec.weakPassword(P);
+  const ALLOW = (process.env.ADMIN_ALLOWED_IPS || '').split(',').map(x => x.trim()).filter(Boolean);   // e.g. your office/home IP; leave empty to allow any
   if (weak) console.warn('SECURITY: ADMIN_PASS is too weak (needs 12+ characters, not a common word). The admin page is DISABLED until you set a stronger one.');
   const fails = new Map(), seen = new Map();
   const same = (a, b) => crypto.timingSafeEqual(
@@ -20,6 +21,7 @@ module.exports = ({ io, users, bans, q, log, kick, market }) => {
     if (!U || !P) return res.status(503).send('Admin is disabled. Set ADMIN_USER and ADMIN_PASS environment variables.');
     if (weak) return res.status(503).send('Admin is disabled: ADMIN_PASS is too weak. Use at least 12 characters (a random passphrase is best).');
     const ip = sec.ipOfReq(req);   // not X-Forwarded-For directly: clients can forge it to dodge the lockout
+    if (ALLOW.length && !ALLOW.includes(ip)) return res.status(403).send('Not allowed from this network.');   // optional ADMIN_ALLOWED_IPS list
     const f = fails.get(ip) || { n: 0, t: Date.now() };
     if (Date.now() - f.t > 15 * 60e3) { f.n = 0; f.t = Date.now(); }
     if (f.n >= 5) return res.status(429).send('Too many failed attempts. Try again in 15 minutes.');

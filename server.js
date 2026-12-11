@@ -8,6 +8,7 @@ const sec = require('./security');
 const MAX_CONN_PER_IP = parseInt(process.env.MAX_CONN_PER_IP) || 20;   // phones on one mobile network share an address, so keep this generous
 const MAX_USERS = parseInt(process.env.MAX_USERS) || 5000;
 const JOIN_PER_MIN = parseInt(process.env.JOIN_PER_MIN) || 15;
+const MAX_PRIVATE = parseInt(process.env.MAX_PRIVATE_CHATS) || 5;      // private chats one person can have open at the same time
 
 const app = express();
 app.disable('x-powered-by');
@@ -36,6 +37,23 @@ const clean = (t, max = 300) => String(t).replace(/\s+/g, ' ').trim().slice(0, m
   .replace(/\+?\d(?:[\s\-.()]*\d){7,}/g, '[number removed]')
   .replace(new RegExp(BAD.join('|'), 'gi'), m => '*'.repeat(m.length));
 
+// ---- nickname rules (used by the live availability check and by join) ----
+const canon = n => n.toLowerCase().replace(/[ _]/g, '');    // "Ravi", "ravi" and "R_avi" count as the same name, so nobody can impersonate
+const RESERVED = /^(admin|administrator|moderator|mod|support|localchat|system|staff|owner|official)\d*$/i;
+function checkNick(raw) {
+  const nick = String(raw || '').replace(/[^\w ]/g, '').replace(/\s+/g, ' ').trim().slice(0, 15);
+  if (nick.length < 3 || canon(nick).length < 3) return { err: 'Nickname must be at least 3 letters or numbers.' };
+  if (BAD.some(b => canon(nick).includes(b))) return { err: 'Choose a different nickname.' };
+  if (RESERVED.test(nick.replace(/ /g, ''))) return { err: 'That nickname is reserved.' };
+  const used = n => [...users.values()].some(u => canon(u.nick) === canon(n));
+  if (used(nick)) {
+    const suggestions = [];
+    for (let i = 0; i < 30 && suggestions.length < 3; i++) { const c = nick.slice(0, 12) + (10 + Math.floor(Math.random() * 90)); if (!suggestions.includes(c) && !used(c)) suggestions.push(c); }
+    return { err: 'User already present with this nickname. Please choose another name.', suggestions };
+  }
+  return { nick };
+}
+
 const roomUsers = r => [...users].filter(([, u]) => u.room === r).map(([id, u]) => ({ id, nick: u.nick, hidden: u.hidden, age: u.age, gender: u.gender }));
 const counts = () => Object.fromEntries(ROOMS.map(r => [r, roomUsers(r).length]));
 // Updates are batched (150 ms) so one person joining/leaving/hiding repeatedly cannot trigger a flood of broadcasts to everyone.
@@ -48,6 +66,9 @@ const push = r => {
   }, 150);
 };
 const pairs = new Set(), reqs = new Map(), bans = new Set();
+const asks = new Map();      // "from>to" -> time of an OPEN private-chat request (a reply is only accepted for these)
+const pmHist = new Map();    // pair key -> last 10 private messages, kept in memory ONLY while the chat is open (attached to a report if someone reports it)
+const pairCount = id => { let n = 0; for (const k of pairs) if (k.split('|').includes(id)) n++; return n; };
 const ipOf = sec.ipOfSocket;   // trusted client address (X-Forwarded-For can be forged, see security.js)
 const conns = new Map();       // ip -> number of open connections
 const kick = (id, msg) => { const s = io.sockets.sockets.get(id); if (s) { s.emit('err', msg); s.disconnect(true); } };
@@ -80,16 +101,12 @@ io.on('connection', socket => {
     if (users.has(socket.id)) return;
     if (!sec.rate('join:' + ip, JOIN_PER_MIN, 60e3)) return socket.emit('err', 'Too many attempts. Wait a minute and try again.');
     if (users.size >= MAX_USERS) return socket.emit('err', 'The chat is full right now. Please try again shortly.');
-    nick = String(nick || '').replace(/[^\w ]/g, '').trim().slice(0, 15);
     if (!adult) return socket.emit('err', 'You must confirm you are 18 or older.');
     age = parseInt(age);
     if (!(age >= 18 && age <= 99)) return socket.emit('err', 'Enter a valid age (18 or above).');
     gender = ['Male', 'Female', 'Other'].includes(gender) ? gender : '';
-    if (nick.length < 3) return socket.emit('err', 'Nickname must be 3-15 letters or numbers.');
-    if (BAD.some(b => nick.toLowerCase().includes(b))) return socket.emit('err', 'Choose a different nickname.');
-    if (/^(admin|administrator|moderator|mod|support|localchat|system|staff|owner|official)\d*$/i.test(nick.replace(/ /g, ''))) return socket.emit('err', 'That nickname is reserved.');
-    if ([...users.values()].some(u => u.nick.toLowerCase() === nick.toLowerCase()))
-      return socket.emit('err', 'That nickname is taken.');
+    const c = checkNick(nick); if (c.err) return socket.emit('err', c.err);
+    nick = c.nick;
     users.set(socket.id, { nick, room: null, last: 0, hidden: false, call: null, blocked: new Set(), ip, ua, age, gender, at: Date.now(), sid: null });
     const first = ROOMS.includes(room) ? room : ROOMS[0];
     q('INSERT INTO sessions (nick, age, gender, ip, ua, room, login_at) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
@@ -100,6 +117,15 @@ io.on('connection', socket => {
   });
 
   market.attach(socket);
+
+  // live "is this nickname free?" check on the login screen
+  on('nick-check', ({ nick }, ack) => {
+    ack = typeof ack === 'function' ? ack : () => {};
+    if (users.has(socket.id)) return ack({ ok: false, err: 'You have already joined.' });
+    if (!sec.rate('nick:' + ip, 60, 60e3)) return ack({ ok: false, err: 'Please slow down a little.' });
+    const c = checkNick(nick);
+    ack(c.err ? { ok: false, err: c.err, suggestions: c.suggestions || [] } : { ok: true, nick: c.nick });
+  });
 
   on('switch', room => { if (users.has(socket.id) && ROOMS.includes(room)) enter(socket, room); });
 
@@ -120,22 +146,40 @@ io.on('connection', socket => {
 
   on('pm-request', ({ to }) => {
     const u = users.get(socket.id), v = users.get(to);
-    if (!u || !v || to === socket.id || v.blocked.has(socket.id)) return;
-    if (!sec.rate('pmr:' + socket.id, 15, 60e3)) return socket.emit('err', 'Too many requests. Please wait a moment.');
+    if (!u || !v || to === socket.id) return;
+    if (v.blocked.has(socket.id)) return socket.emit('pm-declined', { id: to, nick: v.nick });   // looks like a normal decline, so a block is not revealed
+    const fail = err => socket.emit('pm-failed', { id: to, err });   // the requester's waiting window is closed and the reason is shown
+    if (!sec.rate('pmr:' + socket.id, 15, 60e3)) return fail('Too many requests. Please wait a moment.');
     if (pairs.has(key(socket.id, to))) return socket.emit('pm-accepted', { id: to, nick: v.nick });
+    if (pairCount(socket.id) >= MAX_PRIVATE) return fail(`You already have ${MAX_PRIVATE} private chats open. Close one (×) before starting another.`);
     const k = socket.id + '>' + to;
-    if (Date.now() - (reqs.get(k) || 0) < 60000) return socket.emit('err', 'Request already sent. Wait a minute before asking again.');
-    reqs.set(k, Date.now());
+    if (Date.now() - (reqs.get(k) || 0) < 60000) return socket.emit('pm-failed', { id: to, err: 'Request already sent. Wait a minute before asking again.', keep: true });
+    reqs.set(k, Date.now()); asks.set(k, Date.now());
     io.to(to).emit('pm-request', { id: socket.id, nick: u.nick });
   });
 
   on('pm-reply', ({ to, ok }) => {
     const u = users.get(socket.id), v = users.get(to); if (!u || !v) return;
-    if (ok) {
-      pairs.add(key(socket.id, to)); log('pm_start', u.nick, 'with ' + v.nick);
-      socket.emit('pm-accepted', { id: to, nick: v.nick });
-      io.to(to).emit('pm-accepted', { id: socket.id, nick: u.nick });
-    } else io.to(to).emit('pm-declined', { id: socket.id, nick: u.nick });
+    // A reply only counts if that person really sent a request (and recently). Without this check anyone could force a private chat on anyone.
+    const k = to + '>' + socket.id, t = asks.get(k); asks.delete(k);
+    if (!t || Date.now() - t > 10 * 60e3) return;
+    if (!ok) return io.to(to).emit('pm-declined', { id: socket.id, nick: u.nick });
+    if (pairCount(socket.id) >= MAX_PRIVATE) { socket.emit('err', `You already have ${MAX_PRIVATE} private chats open. Close one (×) first.`); return io.to(to).emit('pm-declined', { id: socket.id, nick: u.nick }); }
+    if (pairCount(to) >= MAX_PRIVATE) { socket.emit('err', `${v.nick} has too many private chats open right now.`); return io.to(to).emit('err', `Close a private chat (×) before ${u.nick} can join you.`); }
+    pairs.add(key(socket.id, to)); reqs.delete(k); log('pm_start', u.nick, 'with ' + v.nick);
+    socket.emit('pm-accepted', { id: to, nick: v.nick });
+    io.to(to).emit('pm-accepted', { id: socket.id, nick: u.nick });
+  });
+
+  // either person can end a private chat; a new request is needed to talk again
+  on('pm-end', ({ to }) => {
+    const u = users.get(socket.id), v = users.get(to), pk = key(socket.id, to); if (!u) return;
+    if (asks.delete(socket.id + '>' + to)) io.to(to).emit('pm-cancelled', { id: socket.id });   // closing a window whose request was never answered withdraws the request
+    if (!pairs.delete(pk)) return;
+    pmHist.delete(pk); reqs.delete(socket.id + '>' + to); reqs.delete(to + '>' + socket.id);
+    if (u.call === to) { u.call = null; if (v) v.call = null; io.to(to).emit('call-end', { id: socket.id }); }
+    log('pm_end', u.nick, 'with ' + (v ? v.nick : to));
+    if (v) io.to(to).emit('pm-gone', { id: socket.id, nick: u.nick, reason: 'ended' });
   });
 
   on('pm', ({ to, text }) => {
@@ -145,6 +189,7 @@ io.on('connection', socket => {
     const t = clean(text); if (!t) return;
     const m = { from: socket.id, fromNick: u.nick, to, toNick: v.nick, text: t, ts: Date.now() };
     socket.emit('pm', m); io.to(to).emit('pm', m);
+    keep(socket.id, to, u.nick, t);
   });
 
   // ---- voice / video calls (WebRTC signalling only; media goes peer-to-peer) ----
@@ -180,9 +225,19 @@ io.on('connection', socket => {
     io.to(to).emit('call-end', { id: socket.id });
   });
 
+  // ---- typing indicator ("Ravi is typing…") ----
+  on('typing', ({ to, typing }) => {
+    if (!okPair(socket.id, to)) return;
+    const u = users.get(socket.id), now = Date.now(); u.tstate = u.tstate || {};
+    if (typing) { if (now - (u.tstate[to] || 0) < 1200) return; u.tstate[to] = now; }   // repeats while typing: at most one notice per 1.2 s
+    else delete u.tstate[to];                                                            // "stopped typing" always goes through, so the next "typing" is instant
+    io.to(to).emit('typing', { from: socket.id, on: !!typing });
+  });
+
   // ---- private file sharing: relayed in memory only, never stored on the server ----
+  const keep = (a, b, nick, text) => { const pk = key(a, b), h = pmHist.get(pk) || []; h.push({ nick, text, ts: Date.now() }); if (h.length > 10) h.shift(); pmHist.set(pk, h); };
   const MAGIC = { 'image/jpeg': [0xff, 0xd8, 0xff], 'image/png': [0x89, 0x50, 0x4e, 0x47], 'image/gif': [0x47, 0x49, 0x46, 0x38], 'application/pdf': [0x25, 0x50, 0x44, 0x46] };
-  on('file', ({ to, name, mime, data } = {}, ack) => {
+  on('file', ({ to, name, mime, data, dl } = {}, ack) => {
     ack = typeof ack === 'function' ? ack : () => {};
     const u = users.get(socket.id), v = users.get(to);
     if (!u || !v || !okPair(socket.id, to)) return ack({ ok: false, err: 'Accept a private chat first.' });
@@ -191,17 +246,23 @@ io.on('connection', socket => {
     const sig = MAGIC[mime];
     const webp = mime === 'image/webp' && data.slice(0, 4).toString() === 'RIFF' && data.slice(8, 12).toString() === 'WEBP';
     if (!webp && !(sig && sig.every((b, i) => data[i] === b))) return ack({ ok: false, err: 'Only JPG, PNG, GIF, WebP images and PDF files are allowed.' });
+    const allow = dl === true;   // the sender decides whether the other person may download this file
+    if (!allow && mime === 'application/pdf') return ack({ ok: false, err: 'A PDF cannot be shown view-only. Tick "Let them save my files" to send it.' });
     u.lastFile = Date.now();
     const f = String(name || 'file').replace(/[^\w.\- ]/g, '').slice(0, 60) || 'file';
-    log('file', u.nick, `to ${v.nick}: ${f} ${mime} ${data.length}B`);
-    io.to(to).emit('file', { from: socket.id, fromNick: u.nick, name: f, mime, data, ts: Date.now() });
-    ack({ ok: true, name: f });
+    log('file', u.nick, `to ${v.nick}: ${f} ${mime} ${data.length}B ${allow ? 'download allowed' : 'view-only'}`);
+    io.to(to).emit('file', { from: socket.id, fromNick: u.nick, name: f, mime, data, dl: allow, ts: Date.now() });
+    keep(socket.id, to, u.nick, `[file: ${f}, ${mime}, ${allow ? 'download allowed' : 'view-only'}]`);
+    ack({ ok: true, name: f, dl: allow });
   });
 
   on('report', ({ id, reason }) => {
     const u = users.get(socket.id), v = users.get(id); if (!u || !v) return;
     if (!sec.rate('rep:' + ip, 5, 600e3)) return socket.emit('err', 'Too many reports. Please wait a few minutes.');
-    const ev = history[v.room].filter(m => m.id === id).slice(-5).map(m => `${new Date(m.ts).toISOString()} ${m.nick}: ${m.text}`).join('\n');
+    let ev = (history[v.room] || []).filter(m => m.id === id).slice(-5).map(m => `${new Date(m.ts).toISOString()} ${m.nick}: ${m.text}`).join('\n');
+    const ph = pmHist.get(key(socket.id, id));   // if they have a private chat open, include its last messages as evidence
+    if (ph) ev += '\n--- PRIVATE CHAT (last messages, included because this chat was reported) ---\n' + ph.map(m => `${new Date(m.ts).toISOString()} ${m.nick}: ${m.text}`).join('\n');
+    ev = ev.slice(0, 4000);
     q('INSERT INTO reports (at, by_nick, against_nick, against_ip, room, reason, evidence, status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
       [new Date().toISOString(), u.nick, v.nick, v.ip, v.room, String(reason || '').slice(0, 200), ev, 'open']);
     log('report', u.nick, `against ${v.nick}`);
@@ -215,10 +276,11 @@ io.on('connection', socket => {
     log('logout', u.nick, `online ${Math.round((Date.now() - u.at) / 60000)} min`);
     users.delete(socket.id);
     for (const k of [...pairs]) if (k.split('|').includes(socket.id)) {
-      pairs.delete(k);
+      pairs.delete(k); pmHist.delete(k);
       const other = k.split('|').find(x => x !== socket.id); if (other) io.to(other).emit('pm-gone', { id: socket.id, nick: u.nick });
     }
     for (const k of [...reqs.keys()]) if (k.split('>').includes(socket.id)) reqs.delete(k);
+    for (const k of [...asks.keys()]) if (k.split('>').includes(socket.id)) asks.delete(k);
     if (u.room) { sys(u.room, `${u.nick} left`); push(u.room); }
   });
 });

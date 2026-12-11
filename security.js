@@ -70,7 +70,7 @@ const sameOriginOnly = (req, res, next) =>
 
 // ---------------------------------------------------------------- per-socket abuse guard (token bucket)
 const CAP = 60, REFILL = 8;                                // burst of 60 events, then 8 per second
-const COST = { signal: 0.25, file: 5, report: 5, 'pm-request': 3, join: 3 };   // ICE candidates arrive in bursts, so they are cheap
+const COST = { typing: 0.4, signal: 0.25, file: 5, report: 5, 'pm-request': 3, join: 3 };   // ICE candidates arrive in bursts, so they are cheap
 function guard(socket, onAbuse) {
   let tokens = CAP, last = Date.now(), strikes = 0;
   socket.use(([ev], next) => {
