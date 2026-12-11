@@ -91,7 +91,7 @@
       form.append(h('button', { class: 'btn pri' }, 'Search'));
       root.append(form);
     }
-    root.append(h('p', { class: 'small' }, 'Phone numbers are never shown. Contact goes through the LocalChat team.'), grid);
+    root.append(h('p', { class: 'small' }, 'Phone numbers are never shown. Contact goes through the LocalChat team. Never share OTPs or bank details, and pay only through LocalChat. LocalChat is not responsible for fraud between users.'), grid);
     load(); return root;
   }
 
