@@ -1,5 +1,42 @@
 const $ = id => document.getElementById(id);
-const socket = io();
+const socket = io({ reconnectionDelay: 500, reconnectionDelayMax: 3000 });   // retry quickly: phones often drop the connection for a moment
+
+// ---------- staying connected on phones ----------
+// Switching to another app (OTP, UPI, WhatsApp...) freezes the page and drops the connection. Instead of sending the person back to the login page we
+// (1) keep everything on screen, (2) reconnect quietly (the server keeps their place for a couple of minutes), and (3) if the page itself was reloaded,
+// join again automatically with the details saved for this tab.
+const SESS_MAX = 30 * 60e3;
+let live = null;   // details of this tab's chat session (kept in sessionStorage too, so a reload of the page can join again by itself)
+const getSess = () => {
+  if (live) return live;
+  try { const s = JSON.parse(sessionStorage.getItem('sess') || 'null'); if (s && Date.now() - s.ts < SESS_MAX) return (live = s); } catch { /* ignore */ }
+  return null;
+};
+const putSess = s => { live = { ...s, ts: Date.now() }; sessionStorage.setItem('sess', JSON.stringify(live)); };
+const dropSess = () => { live = null; sessionStorage.removeItem('sess'); };
+setInterval(() => { if (live && socket.connected) putSess(live); }, 60e3);   // a tab that stays open keeps its session fresh; an abandoned one expires after 30 minutes
+let pendingJoin = null, joinedOnce = false;
+const netbar = (on, text) => { const b = document.getElementById('netbar'); b.hidden = !on; if (text) b.textContent = text; };
+if (getSess()) { document.getElementById('login').style.display = 'none'; netbar(true, 'Reconnecting to your chat…'); }
+function rejoin() {
+  const s = getSess(); if (!s) return;
+  netbar(true, 'Reconnecting to your chat…');
+  socket.emit('join', { nick: s.nick, adult: true, room: s.room, age: s.age, gender: s.gender, token: s.token });
+}
+socket.on('connect', () => {
+  if (socket.recovered) return netbar(false);   // same session as before: nothing to redo
+  if (getSess()) rejoin();
+});
+socket.on('recovered', () => netbar(false));
+socket.on('session-lost', () => rejoin());
+socket.on('token', t => { const s = getSess() || pendingJoin; if (s && t.token) putSess({ ...s, token: t.token }); });
+const wake = () => { if (!document.hidden && !socket.connected) socket.connect(); };      // coming back to the tab: do not wait for the next retry
+document.addEventListener('visibilitychange', wake); addEventListener('online', wake); addEventListener('pageshow', wake);
+// Closing the tab or reloading really leaves the chat (right away), unlike switching to another app, which only pauses the page.
+addEventListener('pagehide', e => {
+  if (e.persisted) return;   // the browser is keeping the page for the Back button: it may come back alive
+  const s = getSess(); if (s && s.token) { try { navigator.sendBeacon('/bye', s.token); } catch { /* best effort */ } }
+});
 const blocked = new Set(JSON.parse(localStorage.getItem('blocked') || '[]'));
 const allowed = new Map();
 let me = {}, room = '', users = [];
@@ -75,16 +112,28 @@ $('enter').onclick = () => {
   const n = nickClean($('nick').value).trim();
   if (n.replace(/[ _]/g, '').length < 3) { $('error').textContent = 'Nickname must be at least 3 letters or numbers.'; return $('nick').focus(); }
   $('error').textContent = '';
-  socket.emit('join', { nick: n, adult: $('adult').checked, room: $('room').value, age: $('age').value, gender: $('gender').value });
+  pendingJoin = { nick: n, adult: $('adult').checked, room: $('room').value, age: parseInt($('age').value) || 0, gender: $('gender').value };
+  socket.emit('join', pendingJoin);
 };
-socket.on('err', t => { $('error').textContent = t; if (/already present/.test(t)) checkNick(); if ($('app').style.display === 'grid') addSys(t); });
+socket.on('err', t => {
+  $('error').textContent = t; if (/already present/.test(t)) checkNick();
+  if ($('app').style.display === 'grid') addSys(t);
+  else if (getSess()) { dropSess(); netbar(false); $('login').style.display = 'block'; }   // automatic rejoin failed: show the login page with the reason
+});
 
 // ---------- caution banner ----------
 $('tips').onclick = () => { const l = $('tiplist'); l.hidden = !l.hidden; $('tips').setAttribute('aria-expanded', String(!l.hidden)); };
 $('cx').onclick = () => { $('caution').style.display = 'none'; sessionStorage.setItem('chide', '1'); };   // hidden for this visit only; always shown on the login page
 
 socket.on('joined', d => {
-  me = { id: socket.id, nick: nickClean($('nick').value).trim() }; localStorage.setItem('nick', me.nick);
+  const prev = me && me.id, s0 = pendingJoin || getSess() || {};
+  me = { id: socket.id, nick: s0.nick || nickClean($('nick').value).trim() }; localStorage.setItem('nick', me.nick);
+  putSess({ nick: me.nick, adult: true, age: s0.age, gender: s0.gender, room: d.room, token: d.token }); pendingJoin = null; netbar(false);
+  if (prev && prev !== socket.id) {   // we came back with a NEW connection id: old private chats and calls are gone
+    if (call) cleanup(); allowed.clear();
+    wins.forEach(w => { if (!w.ended) endWin(w, 'The connection was interrupted, so this private chat ended. Send a new request to continue.'); });
+  }
+  joinedOnce = true;
   room = d.room; $('login').style.display = 'none'; $('app').style.display = 'grid';
   $('cx').hidden = false; if (sessionStorage.getItem('chide')) $('caution').style.display = 'none';
   $('title').textContent = room; $('log').innerHTML = '';
@@ -120,7 +169,7 @@ function renderRooms() {
   });
 }
 // room-specific buttons in the header (Marketplace / Properties / Plan a trip)
-const TOOLS = { 'Local Buy & Sell': ['Marketplace', () => Market.open('item')], 'Real Estate': ['Properties', () => Market.open('property')], 'Travel Group': ['Plan a trip', () => Market.trip()] };
+const TOOLS = { 'Local Buy & Sell': ['Marketplace', () => Market.open('item')], 'Real Estate': ['Properties', () => Market.open('property')], 'Travel Group': ['Plan a trip', () => Market.trip()], 'Jobs & Careers': ['Jobs', () => Market.open('jobs')] };
 function markRoom() {
   renderRooms(); const t = TOOLS[room], box = $('roomtools'); box.innerHTML = '';
   if (t) { const b = document.createElement('button'); b.type = 'button'; b.textContent = t[0]; b.onclick = t[1]; box.append(b); }
@@ -136,7 +185,7 @@ function renderUsers() {
   $('userlist').innerHTML = '';
   list.forEach(u => {
     const b = document.createElement('button'), sm = document.createElement('small');
-    b.className = 'user'; b.append(u.nick); sm.textContent = [(u.gender || '')[0], u.age].filter(Boolean).join(' · '); b.append(sm);
+    b.className = 'user' + (u.away ? ' away' : ''); b.append(u.nick); sm.textContent = [u.away ? 'away' : '', (u.gender || '')[0], u.age].filter(Boolean).join(' · '); b.append(sm);
     b.onclick = e => openMenu(e, u.id, u.nick); $('userlist').appendChild(b);
   });
   if (!list.length && fltCount()) { const p = document.createElement('p'); p.className = 'small'; p.textContent = 'Nobody here matches your filter.'; $('userlist').appendChild(p); }
@@ -422,10 +471,15 @@ socket.on('file', m => {
   winFile(w, m, new Blob([m.data], { type: m.mime }), false); setTyping(w, false); alertMe('msg', m.fromNick, w);
 });
 socket.on('announce', t => addSys('Announcement: ' + t));
-socket.on('disconnect', () => {
+function fullReset(msg) {   // really leaving (removed by a moderator, or left on purpose): back to the login page
+  dropSess(); joinedOnce = false; netbar(false);
   if (call) cleanup(); [...wins.keys()].forEach(closeWin); allowed.clear(); $('fpanel').style.display = 'none'; $('apanel').style.display = 'none'; if (window.Market) Market.close();
   $('caution').style.display = ''; $('cx').hidden = true; document.title = baseTitle; unseen = 0;
-  $('app').style.display = 'none'; $('login').style.display = 'block'; $('error').textContent = 'You were disconnected. Please join again.';
+  $('app').style.display = 'none'; $('login').style.display = 'block'; $('error').textContent = msg;
+}
+socket.on('disconnect', reason => {
+  if (reason === 'io server disconnect' || reason === 'io client disconnect') return fullReset('You were disconnected. Please join again.');
+  if (joinedOnce) netbar(true, 'Connection lost. Reconnecting… (your chat stays as it is)');   // a network blip or another app: everything stays on screen
 });
 // on phones the Rooms / People lists open below the header (the header height changes with the banner and wrapped buttons)
 const openList = id => { document.documentElement.style.setProperty('--hb', document.querySelector('header').getBoundingClientRect().bottom + 'px'); $(id).classList.toggle('show'); };

@@ -15,19 +15,28 @@ body{font-family:'Bricolage Grotesque',system-ui,sans-serif;background:var(--bg)
 button,input{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:3px solid var(--mark);outline-offset:2px}
-#login{width:min(440px,calc(100% - 24px));margin:4vh auto;padding:28px;background:var(--panel);border:1px solid var(--line);border-radius:14px}
-#login h1{font-size:2.4rem;font-weight:800;margin:0 0 4px;letter-spacing:-.03em}
-#login p{color:var(--mute);margin:0 0 20px}
+#login{width:min(440px,calc(100% - 24px));margin:10px auto;padding:16px 22px 14px;background:var(--panel);border:1px solid var(--line);border-radius:14px}
+#login h1{font-size:1.9rem;font-weight:800;margin:0 0 2px;letter-spacing:-.03em}
+#login p{color:var(--mute);margin:0 0 6px}
+#login label{margin:9px 0 3px}#login input[type=text],#login input[type=number],#login select{padding:9px 10px}
+#login .grid3{display:grid;grid-template-columns:1.5fr .7fr 1fr;gap:8px}#login .grid3 label{white-space:nowrap}
+@media (max-width:440px){#login .grid3{grid-template-columns:1fr 1fr}#login .grid3>:first-child{grid-column:1/-1}}
+#login .check{margin:10px 0 0;font-size:.92rem}#login .go{margin-top:10px}
+#login .fine{font-size:.76rem;line-height:1.35;margin:8px 2px 0;color:var(--mute)}#login #error{min-height:1.2em;margin-top:4px}
+@media (max-height:640px){#login h1{font-size:1.6rem}#login p{margin-bottom:2px}#login label{margin:6px 0 2px}#login .check{margin-top:6px}}
+@media (max-height:560px){#login{padding:10px 16px}#login h1{font-size:1.35rem;margin:0}#login p:not(.fine){display:none}#login .go{padding:10px;margin-top:6px}#login .check{font-size:.85rem}#login input[type=text],#login input[type=number],#login select{padding:7px 9px}}
 label{display:block;font-weight:600;margin:14px 0 6px}
 input[type=text],input[type=number],select,#msg{width:100%;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
 .check{display:flex;gap:10px;align-items:flex-start;font-weight:400}
 .check input{margin-top:4px}
 .go{margin-top:18px;width:100%;padding:13px;background:var(--accent);color:#fff;border:0;border-radius:8px;font-weight:700}
 #error{color:#c2410c;min-height:1.4em;margin-top:10px}
-#nickmsg{margin:6px 0 0;min-height:1.3em}#nickmsg.good{color:#15803d}#nickmsg.bad{color:#c2410c}
+#netbar{flex:none;background:#fde7c8;color:#5a3300;text-align:center;padding:6px 10px;font-size:.88rem;font-weight:600}
+.user.away{opacity:.55}
+#nickmsg{margin:4px 0 0;min-height:1.2em;font-size:.8rem}#nickmsg.good{color:#15803d}#nickmsg.bad{color:#c2410c}
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}.chip{padding:4px 12px;border:1px solid var(--accent);border-radius:999px;background:none;color:var(--accent);font-weight:600}
 /* ---- public caution banner ---- */
-#caution{flex:none;background:#fff4d6;color:#4a3500;border-bottom:1px solid #f2d58a;padding:6px 12px;font-size:.82rem;line-height:1.35;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#caution{flex:none;background:#fff4d6;color:#4a3500;border-bottom:1px solid #f2d58a;padding:5px 12px;font-size:.82rem;line-height:1.35;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 @media (prefers-color-scheme:dark){#caution{background:#3a2e0b;color:#f6e3ad;border-color:#6b5514}}
 #caution span{flex:1 1 300px}#caution button{border:1px solid currentColor;background:none;border-radius:6px;padding:2px 9px;font-size:.8rem}
 #caution ul{flex-basis:100%;margin:4px 0 2px 16px;padding:0}#caution li{margin:2px 0}
@@ -111,6 +120,7 @@ form button{padding:0 20px;background:var(--accent);color:#fff;border:0;border-r
 .mkcard{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
 .mkcard h3{margin:0 0 6px}.mkrow{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--line)}.mkrow:last-child{border:0}
 .mkd{display:none;position:fixed;inset:0;z-index:16;background:#000a;overflow-y:auto;padding:14px}
+.mkd input[type=text],.mkd input[type=number],.mkd textarea,.mkd select{padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);width:100%;font:inherit}.mkd textarea{min-height:84px;resize:vertical}.mkd label{margin:12px 0 5px}
 .mkd>div{max-width:720px;margin:0 auto;background:var(--panel);border-radius:14px;padding:16px}
 .mkmedia{display:flex;gap:8px;overflow-x:auto;padding-bottom:8px;margin-bottom:8px}.mkmedia img,.mkmedia video{height:250px;max-width:88%;border-radius:10px;flex:none;background:#000;object-fit:contain}
 .badge{display:inline-block;padding:1px 9px;border-radius:999px;background:var(--me);font-size:.75rem;font-weight:600;margin-right:6px}
@@ -129,7 +139,7 @@ form button{padding:0 20px;background:var(--accent);color:#fff;border:0;border-r
 </head>
 <body>
 <div id="caution" role="note">
-  <span><b>Caution:</b> Do not share personal details (phone number, address, OTP, bank or UPI details, Aadhaar). LocalChat is not responsible for any fraud, loss or misuse arising from conversations or dealings between users.</span>
+  <span><b>Caution:</b> Don't share personal details (phone, address, OTP, bank/UPI, Aadhaar). LocalChat is not responsible for any fraud or misuse between users.</span>
   <button id="tips" type="button" aria-expanded="false" aria-controls="tiplist">Safety tips</button><button id="cx" type="button" aria-label="Hide this notice" hidden>×</button>
   <ul id="tiplist" hidden>
     <li>Never send money, OTPs or card/UPI details to someone you only know from chat. For marketplace items, pay only through the LocalChat payment screen.</li>
@@ -138,20 +148,22 @@ form button{padding:0 20px;background:var(--accent);color:#fff;border:0;border-r
     <li>Private messages are not stored. While a private chat is open its last 10 messages are kept in memory and are shared with the site admin only if someone reports that chat.</li>
   </ul>
 </div>
+<div id="netbar" role="status" hidden>Connection lost. Reconnecting…</div>
 <section id="login">
   <h1>LocalChat</h1>
   <p>Talk to people in your city. No sign-up.</p>
   <label for="nick">Nickname</label>
   <input id="nick" type="text" minlength="3" maxlength="15" autocomplete="off" placeholder="e.g. Ravi92" aria-describedby="nickmsg">
   <div id="nickmsg" class="small" role="status" aria-live="polite">Use 3 to 15 letters or numbers.</div><div id="nicksug" class="chips"></div>
-  <label for="room">Room</label>
-  <select id="room"></select>
-  <div style="display:flex;gap:10px"><div style="flex:1"><label for="age">Age</label><input id="age" type="number" min="18" max="99" inputmode="numeric" placeholder="18+"></div>
-  <div style="flex:1"><label for="gender">Gender (optional)</label><select id="gender"><option value="">Prefer not to say</option><option>Male</option><option>Female</option><option>Other</option></select></div></div>
+  <div class="grid3">
+    <div><label for="room">Room</label><select id="room"></select></div>
+    <div><label for="age">Age</label><input id="age" type="number" min="18" max="99" inputmode="numeric" placeholder="18+"></div>
+    <div><label for="gender">Gender</label><select id="gender"><option value="">Skip</option><option>Male</option><option>Female</option><option>Other</option></select></div>
+  </div>
   <label class="check"><input id="adult" type="checkbox"> I am 18 or older and agree to be respectful. No harassment, no sharing of personal details.</label>
-  <p class="small">We save your nickname, age, gender, IP address, device and login times for safety and legal compliance. By joining you agree to this.</p>
   <button class="go" id="enter">Join chat</button>
   <div id="error" role="alert"></div>
+  <p class="fine">We save your nickname, age, gender (if given), IP address, device and login times for safety and legal compliance. By joining you agree to this.</p>
 </section>
 
 <div id="app">
@@ -192,5 +204,6 @@ form button{padding:0 20px;background:var(--accent);color:#fff;border:0;border-r
 <script src="/socket.io/socket.io.js"></script>
 <script src="/app.js"></script>
 <script src="/market.js"></script>
+<script src="/jobs.js"></script>
 </body>
 </html>

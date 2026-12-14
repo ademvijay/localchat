@@ -345,5 +345,8 @@
     if (o.length) call('orders-mine', { refs: o }); if (t.length) call('trips-mine', { refs: t }); if (k) call('poster-login', { key: k });
   });
 
-  window.Market = { open: k => launch(k), trip: () => launch('trip'), close };
+  // other screens (Jobs & Careers) plug into the same full-screen shell
+  const register = (k, def) => { TABS[k] = def.tabs; TITLES[k] = def.title; VIEWS[k] = def.views; };
+  window.Market = { open: k => launch(k), trip: () => launch('trip'), close, register, refresh: () => isOpen && show(tab), isOpen: () => isOpen, kind: () => kind, tab: () => tab,
+    dialog: () => dlg, render: el => bodyEl.replaceChildren(el), h, call, store, msg, label, inr, when, STATUS, ensure };
 })();
