@@ -8,9 +8,20 @@ const fmt = v => v ? new Date(v).toLocaleString() : '';
 const short = v => String(v || '').slice(0, 60);
 let tab = 'live', timer, search = '', logType = '';
 const TABS = { live: 'Online now', sessions: 'Login history', reports: 'Reports', logs: 'Activity log', bans: 'Bans',
-  orders: 'Orders', listings: 'Listings', sellers: 'Sellers', enquiries: 'Enquiries', trips: 'Trips' };
+  orders: 'Orders', listings: 'Listings', sellers: 'Sellers', enquiries: 'Enquiries', trips: 'Trips',
+  resumes: 'Resumes', recruiters: 'Recruiters', openings: 'Job openings', jobleads: 'Job leads' };
 const inr = n => '₹' + Number(n || 0).toLocaleString('en-IN');
 const day = v => v ? new Date(v).toLocaleDateString() : '';
+// Full resume details for the admin (before approving)
+function resumePreview(r) {
+  const d = document.createElement('div'); d.style.cssText = 'position:fixed;inset:0;background:#000a;z-index:30;overflow:auto;padding:20px';
+  const c = document.createElement('div'); c.style.cssText = 'max-width:720px;margin:0 auto;background:var(--panel);border-radius:10px;padding:16px';
+  const line = (k, v) => { const p = document.createElement('p'); const b = document.createElement('b'); b.textContent = k + ': '; p.append(b, document.createTextNode(v || '-')); return p; };
+  const h = document.createElement('h3'); h.textContent = `${r.name} · ${r.headline}`; const x = document.createElement('button'); x.textContent = 'Close'; x.onclick = () => d.remove();
+  c.append(h, line('Mobile (private)', r.phone), line('City', r.city), line('Experience', r.exp + ' years'), line('Skills', r.skills), line('Education', r.education), line('Expected', r.expected), line('Job type', r.jobtype), line('About', r.summary),
+    line('PDF', r.file_size ? Math.round(r.file_size / 1024) + ' KB, fingerprint ' + r.file_hash + (r.share_file ? ', recruiters can download' : ', not shared') : 'none'), line('Status', r.status + (r.note ? ' (' + r.note + ')' : '')), x);
+  d.append(c); document.body.append(d);
+}
 // Preview a listing with its photos / video (used before approving)
 function preview(l) {
   const d = document.createElement('div'); d.style.cssText = 'position:fixed;inset:0;background:#000a;z-index:30;overflow:auto;padding:20px';
@@ -70,7 +81,9 @@ async function go(k) {
       const sel = document.createElement('select');
       ['', 'login', 'logout', 'report', 'kick', 'ban', 'unban', 'file', 'pm_start', 'call_start', 'call_end', 'block', 'broadcast', 'export', 'banned_attempt', 'admin_login', 'admin_login_failed',
         'poster_register', 'poster_approved', 'poster_rejected', 'poster_suspended', 'listing', 'listing_active', 'listing_removed', 'listing_sold',
-        'order', 'order_utr', 'order_paid', 'order_settled', 'order_cancelled', 'enquiry', 'trip', 'trip_group']
+        'order', 'order_utr', 'order_paid', 'order_settled', 'order_cancelled', 'enquiry', 'trip', 'trip_group',
+        'resume', 'resume_edit', 'resume_file', 'resume_approved', 'resume_rejected', 'resume_hidden', 'resume_delete', 'resume_download', 'resume_file_view', 'recruiter_register', 'recruiter_approved', 'recruiter_rejected', 'recruiter_suspended',
+        'job', 'job_active', 'job_removed', 'job_filled', 'lead_contact', 'lead_apply', 'lead_accepted', 'lead_declined', 'lead_connected', 'lead_closed', 'reconnected', 'abuse']
         .forEach(t => { const o = document.createElement('option'); o.value = t; o.textContent = t || 'All events'; sel.append(o); });
       sel.value = logType; sel.onchange = () => { logType = sel.value; go('logs'); }; tools.append(sel);
       el = table([['at', 'Time', fmt], ['type', 'Event'], ['actor', 'Who'], ['detail', 'Details']], await api('logs?type=' + encodeURIComponent(logType)));
@@ -122,6 +135,30 @@ async function go(k) {
             act('trip-update', { ids: [r.id], status: g ? 'grouped' : r.status, group_name: g, admin_note: n }); }],
          ['Contacted', r => act('trip-update', { ids: [r.id], status: 'contacted' }), r => r.status !== 'contacted' && r.status !== 'closed'],
          ['Close', r => act('trip-update', { ids: [r.id], status: 'closed' }), r => r.status !== 'closed']]);
+    } else if (k === 'resumes') {
+      const d = await api('resumes'); tools.textContent = `${d.filter(x => x.status === 'pending').length} waiting for approval. Check the PDF for phone numbers or e-mail before approving.`;
+      el = table([['id', '#'], ['updated', 'Updated', fmt], ['name', 'Name'], ['phone', 'Mobile'], ['city', 'City'], ['headline', 'Looking for'], ['exp', 'Yrs'], ['skills', 'Skills', short], ['file_size', 'PDF', n => n ? Math.round(n / 1024) + ' KB' : '-'], ['share_file', 'Share', v => v ? 'yes' : 'no'], ['status', 'Status']], d,
+        [['View', r => resumePreview(r)],
+         ['PDF', r => window.open('/admin/api/resume-file/' + r.id), r => r.file_size > 0],
+         ['Approve', r => act('resume-status', { id: r.id, status: 'approved' }), r => r.status !== 'approved'],
+         ['Reject', r => { const n = prompt('Reason shown to the candidate (e.g. "Remove the phone number from the PDF"):', ''); if (n !== null) act('resume-status', { id: r.id, status: 'rejected', note: n }); }, r => r.status !== 'rejected'],
+         ['Hide', r => { const n = prompt('Reason (shown to the candidate):', ''); if (n !== null) act('resume-status', { id: r.id, status: 'hidden', note: n }); }, r => r.status === 'approved']]);
+    } else if (k === 'recruiters') {
+      const d = await api('recruiters'); tools.textContent = `${d.filter(x => x.status === 'pending').length} waiting. Call the mobile number to confirm the company before approving.`;
+      el = table([['id', '#'], ['at', 'Registered', fmt], ['name', 'Name'], ['company', 'Company'], ['phone', 'Mobile'], ['city', 'City'], ['ip', 'IP'], ['status', 'Status']], d,
+        [['Approve', r => act('recruiter-status', { id: r.id, status: 'approved' }), r => r.status !== 'approved'],
+         ['Reject', r => act('recruiter-status', { id: r.id, status: 'rejected' }, `Reject ${r.company}?`), r => r.status === 'pending'],
+         ['Suspend', r => act('recruiter-status', { id: r.id, status: 'suspended' }, `Suspend ${r.company}? They lose access to resumes.`), r => r.status === 'approved']]);
+    } else if (k === 'openings') {
+      const d = await api('openings'); tools.textContent = `${d.filter(x => x.status === 'pending').length} waiting for approval`;
+      el = table([['id', '#'], ['at', 'Posted', fmt], ['title', 'Title'], ['company', 'Company'], ['city', 'City'], ['jobtype', 'Type'], ['salary', 'Salary'], ['descr', 'Description', short], ['recruiter_phone', 'Recruiter mobile'], ['status', 'Status']], d,
+        [['Approve', r => act('opening-status', { id: r.id, status: 'active' }), r => r.status === 'pending' || r.status === 'removed'],
+         ['Remove', r => act('opening-status', { id: r.id, status: 'removed' }, `Remove "${r.title}"? Check it does not ask candidates to pay.`), r => r.status !== 'removed']]);
+    } else if (k === 'jobleads') {
+      const d = await api('job-leads'); tools.textContent = `${d.filter(x => x.status === 'accepted' || (x.kind === 'apply' && x.status === 'new')).length} to connect. Call both people, then press Connected.`;
+      el = table([['at', 'Time', fmt], ['kind', 'Type'], ['status', 'Status'], ['candidate', 'Candidate'], ['candidate_phone', 'Candidate mobile'], ['headline', 'Looking for'], ['company', 'Recruiter company'], ['recruiter', 'Recruiter'], ['recruiter_phone', 'Recruiter mobile'], ['job', 'Job'], ['message', 'Message', short]], d,
+        [['Connected', r => act('job-lead-status', { id: r.id, status: 'connected' }), r => r.status === 'accepted' || (r.kind === 'apply' && r.status === 'new')],
+         ['Close', r => act('job-lead-status', { id: r.id, status: 'closed' }), r => r.status !== 'closed']]);
     } else {
       el = table([['ip', 'IP'], ['reason', 'Reason'], ['at', 'Banned on', fmt]], await api('bans'), [['Unban', r => act('unban', { ip: r.ip }, `Unban ${r.ip}?`)]]);
     }
