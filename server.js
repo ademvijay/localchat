@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const http = require('http');
 const fs = require('fs');
 const { Server } = require('socket.io');
@@ -8,15 +9,30 @@ const sec = require('./security');
 const MAX_CONN_PER_IP = parseInt(process.env.MAX_CONN_PER_IP) || 20;   // phones on one mobile network share an address, so keep this generous
 const MAX_USERS = parseInt(process.env.MAX_USERS) || 5000;
 const JOIN_PER_MIN = parseInt(process.env.JOIN_PER_MIN) || 15;
-const MAX_PRIVATE = parseInt(process.env.MAX_PRIVATE_CHATS) || 5;      // private chats one person can have open at the same time
+const MAX_PRIVATE = parseInt(process.env.MAX_PRIVATE_CHATS) || 5;
+// Phones freeze or drop the connection when you open another app. A person whose connection drops stays here (shown as "away") for this long, so coming back puts them straight back where they were.
+const GRACE_MS = (parseInt(process.env.RECONNECT_GRACE_SECONDS) || 130) * 1000;      // private chats one person can have open at the same time
 
 const app = express();
 app.disable('x-powered-by');
 const server = http.createServer(app);
 // allowRequest: refuse websocket/polling connections that come from OTHER websites (cross-site WebSocket hijacking)
-const io = new Server(server, { maxHttpBufferSize: 3.5e6, allowRequest: (req, cb) => cb(null, sec.originOk(req.headers.origin, req.headers.host)) });
+const io = new Server(server, {
+  maxHttpBufferSize: 3.5e6,
+  pingInterval: 25e3, pingTimeout: 60e3,                                   // be patient with phones that pause the page for a while
+  connectionStateRecovery: { maxDisconnectionDuration: 2 * 60e3, skipMiddlewares: true },   // a browser that reconnects within 2 minutes gets its old session (same id, same rooms, missed messages) back
+  allowRequest: (req, cb) => cb(null, sec.originOk(req.headers.origin, req.headers.host)) });
 app.use(sec.headers);
 app.use(sec.limiter({ max: 600, windowMs: 60e3, name: 'all' }));
+// The page calls this when it is really being closed or reloaded (not when a phone just switches apps), so the person leaves immediately instead of waiting out the grace period.
+app.post('/bye', sec.sameOriginOnly, express.text({ type: () => true, limit: '1kb' }), (req, res) => {
+  const token = String(req.body || '').trim();
+  if (/^[0-9a-f]{32}$/.test(token)) {
+    const hit = [...users].find(([, u]) => u.token === token);
+    if (hit) { const sk = io.sockets.sockets.get(hit[0]); if (sk) sk.disconnect(true); else finalize(hit[0]); }
+  }
+  res.status(204).end();
+});
 app.use(express.static(__dirname + '/public'));
 app.get('/ice', (_, res) => {
   let s; try { s = JSON.parse(process.env.ICE_SERVERS || ''); } catch { s = [{ urls: 'stun:stun.l.google.com:19302' }]; }
@@ -54,7 +70,7 @@ function checkNick(raw) {
   return { nick };
 }
 
-const roomUsers = r => [...users].filter(([, u]) => u.room === r).map(([id, u]) => ({ id, nick: u.nick, hidden: u.hidden, age: u.age, gender: u.gender }));
+const roomUsers = r => [...users].filter(([, u]) => u.room === r).map(([id, u]) => ({ id, nick: u.nick, hidden: u.hidden, age: u.age, gender: u.gender, away: !!u.away }));
 const counts = () => Object.fromEntries(ROOMS.map(r => [r, roomUsers(r).length]));
 // Updates are batched (150 ms) so one person joining/leaving/hiding repeatedly cannot trigger a flood of broadcasts to everyone.
 const dirty = new Set(); let pushTimer = null;
@@ -71,9 +87,26 @@ const pmHist = new Map();    // pair key -> last 10 private messages, kept in me
 const pairCount = id => { let n = 0; for (const k of pairs) if (k.split('|').includes(id)) n++; return n; };
 const ipOf = sec.ipOfSocket;   // trusted client address (X-Forwarded-For can be forged, see security.js)
 const conns = new Map();       // ip -> number of open connections
-const kick = (id, msg) => { const s = io.sockets.sockets.get(id); if (s) { s.emit('err', msg); s.disconnect(true); } };
+const kick = (id, msg) => { const s = io.sockets.sockets.get(id); if (s) { s.emit('err', msg); s.disconnect(true); } else if (users.get(id) && users.get(id).away) finalize(id); };
+
+// The person is really gone (left, was removed, or did not come back in time): tidy up everything.
+function finalize(id) {
+  const u = users.get(id); if (!u) return; clearTimeout(u.grace);
+  if (u.call) { const o = users.get(u.call); if (o) o.call = null; io.to(u.call).emit('call-end', { id }); }
+  if (u.sid) q('UPDATE sessions SET logout_at = $1 WHERE id = $2', [new Date().toISOString(), u.sid]);
+  log('logout', u.nick, `online ${Math.round((Date.now() - u.at) / 60000)} min`);
+  users.delete(id);
+  for (const k of [...pairs]) if (k.split('|').includes(id)) {
+    pairs.delete(k); pmHist.delete(k);
+    const other = k.split('|').find(x => x !== id); if (other) io.to(other).emit('pm-gone', { id, nick: u.nick });
+  }
+  for (const k of [...reqs.keys()]) if (k.split('>').includes(id)) reqs.delete(k);
+  for (const k of [...asks.keys()]) if (k.split('>').includes(id)) asks.delete(k);
+  if (u.room) { sys(u.room, `${u.nick} left`); push(u.room); }
+}
 const market = require('./market')({ app, io, users, clean });
-app.use('/admin', require('./admin')({ io, users, bans, q, log, kick, market }));
+const jobs = require('./jobs')({ app, io, users, clean });
+app.use('/admin', require('./admin')({ io, users, bans, q, log, kick, market, jobs }));
 const key = (a, b) => [a, b].sort().join('|');
 const sys = (r, text) => io.to(r).emit('system', text);
 
@@ -81,7 +114,7 @@ function enter(socket, room) {
   const u = users.get(socket.id);
   if (u.room) { socket.leave(u.room); const old = u.room; u.room = null; sys(old, `${u.nick} left`); push(old); }
   u.room = room; socket.join(room);
-  socket.emit('joined', { room, history: history[room] });
+  socket.emit('joined', { room, history: history[room], token: u.token });
   sys(room, `${u.nick} joined`); push(room);
 }
 
@@ -97,7 +130,7 @@ io.on('connection', socket => {
     try { fn(p == null || typeof p === 'function' ? {} : p, typeof p === 'function' ? p : ack); }
     catch (e) { console.error(`handler "${ev}" failed:`, e.message); }
   });
-  on('join', ({ nick, adult, room, age, gender }) => {
+  on('join', ({ nick, adult, room, age, gender, token }) => {
     if (users.has(socket.id)) return;
     if (!sec.rate('join:' + ip, JOIN_PER_MIN, 60e3)) return socket.emit('err', 'Too many attempts. Wait a minute and try again.');
     if (users.size >= MAX_USERS) return socket.emit('err', 'The chat is full right now. Please try again shortly.');
@@ -105,9 +138,21 @@ io.on('connection', socket => {
     age = parseInt(age);
     if (!(age >= 18 && age <= 99)) return socket.emit('err', 'Enter a valid age (18 or above).');
     gender = ['Male', 'Female', 'Other'].includes(gender) ? gender : '';
+    // Coming back after the connection was lost (new page load or an expired recovery): the secret token proves this is the same person, so the "away" copy is replaced
+    let resumed = false;
+    if (typeof token === 'string' && /^[0-9a-f]{32}$/.test(token)) {
+      const ghost = [...users].find(([gid, g]) => g.token === token && gid !== socket.id);
+      if (ghost && !bans.has(ghost[1].ip)) {
+        const old = io.sockets.sockets.get(ghost[0]);   // still connected? (a duplicated tab) then that window is closed: one chat per person
+        if (old) { old.emit('err', 'You opened LocalChat in another window, so this one was closed.'); old.disconnect(true); }
+        finalize(ghost[0]); resumed = true;
+      }
+    }
     const c = checkNick(nick); if (c.err) return socket.emit('err', c.err);
     nick = c.nick;
-    users.set(socket.id, { nick, room: null, last: 0, hidden: false, call: null, blocked: new Set(), ip, ua, age, gender, at: Date.now(), sid: null });
+    const mine = crypto.randomBytes(16).toString('hex');
+    users.set(socket.id, { nick, room: null, last: 0, hidden: false, call: null, blocked: new Set(), ip, ua, age, gender, at: Date.now(), sid: null, token: mine, away: false });
+    socket.emit('token', { token: mine, resumed });
     const first = ROOMS.includes(room) ? room : ROOMS[0];
     q('INSERT INTO sessions (nick, age, gender, ip, ua, room, login_at) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
       [nick, age, gender, ip, ua, first, new Date().toISOString()])
@@ -117,6 +162,7 @@ io.on('connection', socket => {
   });
 
   market.attach(socket);
+  jobs.attach(socket);
 
   // live "is this nickname free?" check on the login screen
   on('nick-check', ({ nick }, ack) => {
@@ -148,6 +194,7 @@ io.on('connection', socket => {
     const u = users.get(socket.id), v = users.get(to);
     if (!u || !v || to === socket.id) return;
     if (v.blocked.has(socket.id)) return socket.emit('pm-declined', { id: to, nick: v.nick });   // looks like a normal decline, so a block is not revealed
+    if (v.away) return socket.emit('pm-failed', { id: to, err: `${v.nick} is away for a moment (probably using another app). Try again in a minute.` });
     const fail = err => socket.emit('pm-failed', { id: to, err });   // the requester's waiting window is closed and the reason is shown
     if (!sec.rate('pmr:' + socket.id, 15, 60e3)) return fail('Too many requests. Please wait a moment.');
     if (pairs.has(key(socket.id, to))) return socket.emit('pm-accepted', { id: to, nick: v.nick });
@@ -269,20 +316,22 @@ io.on('connection', socket => {
     socket.emit('system-private', 'Report received. Thank you.');
   });
 
-  on('disconnect', () => {
+  on('disconnect', reason => {
     const u = users.get(socket.id); if (!u) return;
-    if (u.call) { const o = users.get(u.call); if (o) o.call = null; io.to(u.call).emit('call-end', { id: socket.id }); }
-    if (u.sid) q('UPDATE sessions SET logout_at = $1 WHERE id = $2', [new Date().toISOString(), u.sid]);
-    log('logout', u.nick, `online ${Math.round((Date.now() - u.at) / 60000)} min`);
-    users.delete(socket.id);
-    for (const k of [...pairs]) if (k.split('|').includes(socket.id)) {
-      pairs.delete(k); pmHist.delete(k);
-      const other = k.split('|').find(x => x !== socket.id); if (other) io.to(other).emit('pm-gone', { id: socket.id, nick: u.nick });
+    // The connection dropped (phone switched apps, network change, tab frozen): keep the person for a short while instead of throwing them out.
+    if (['transport close', 'transport error', 'ping timeout'].includes(reason) && !bans.has(u.ip)) {
+      u.away = true; if (u.room) push(u.room);
+      clearTimeout(u.grace); u.grace = setTimeout(() => finalize(socket.id), GRACE_MS); return;
     }
-    for (const k of [...reqs.keys()]) if (k.split('>').includes(socket.id)) reqs.delete(k);
-    for (const k of [...asks.keys()]) if (k.split('>').includes(socket.id)) asks.delete(k);
-    if (u.room) { sys(u.room, `${u.nick} left`); push(u.room); }
+    finalize(socket.id);   // left on purpose, removed by a moderator, or the server is stopping
   });
+
+  // The browser came back in time: same session as before, nothing was lost.
+  if (socket.recovered) {
+    const u = users.get(socket.id);
+    if (u) { clearTimeout(u.grace); u.away = false; log('reconnected', u.nick, ip); if (u.room) push(u.room); socket.emit('recovered', { room: u.room }); }
+    else socket.emit('session-lost');
+  }
 });
 
 process.on('unhandledRejection', e => console.error('Unhandled rejection:', e && e.message));

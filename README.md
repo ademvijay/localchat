@@ -1,8 +1,8 @@
 # LocalChat
 
 Folder layout:
-    server.js  db.js  admin.js  market.js  security.js  package.json
-    public/index.html  public/app.js  public/market.js     (chat site)
+    server.js  db.js  admin.js  market.js  jobs.js  security.js  package.json
+    public/index.html  public/app.js  public/market.js  public/jobs.js     (chat site)
     private/admin.html  private/admin-app.js              (admin page, served only behind login at /admin)
 
 Environment variables (set in Render > Environment):
@@ -17,6 +17,9 @@ Environment variables (set in Render > Environment):
     ALLOWED_ORIGINS optional, extra website addresses allowed to connect, comma separated (e.g. https://www.yourdomain.com)
     MAX_CONN_PER_IP max open connections per address (default 20), MAX_USERS (default 5000), JOIN_PER_MIN per address (default 15)
     MAX_PRIVATE_CHATS  private chats one person can have open at the same time (default 5)
+    RECONNECT_GRACE_SECONDS  how long a person whose connection dropped (for example a phone that switched to another app) stays in the room as "away" before they are removed (default 130)
+    RESUME_DAYS     how long a resume stays live before it expires (default 60); JOB_DAYS for job openings (default 30)
+    AUTO_APPROVE_JOBS  set to 1 to publish recruiters' job openings without your approval (resumes and recruiters always need your approval)
     ADMIN_ALLOWED_IPS  optional, comma separated addresses allowed to open /admin (leave empty to allow any). Only use it with a fixed IP, or you can lock yourself out.
     DATABASE_SSL_VERIFY  set to 1 to verify the database server's certificate (recommended on Neon / Supabase)
 
@@ -31,7 +34,20 @@ Run locally:
     ADMIN_USER=admin ADMIN_PASS=change-me UPI_ID=you@upi npm start     (Windows PowerShell: $env:ADMIN_USER="admin"; $env:ADMIN_PASS="change-me"; $env:UPI_ID="you@upi"; npm start)
     Site: http://localhost:3000   Admin: http://localhost:3000/admin
 
-## What's new (v4)
+## What's new (v5)
+- **Phones no longer lose the chat when you open another app.** A dropped connection keeps the person in the room as "away" for a couple of minutes and the browser quietly reconnects to the same session (same private chats, missed room messages delivered). A "Reconnecting…" bar shows meanwhile. If the page itself was reloaded or the server restarted, the browser joins again by itself with the nickname it used. Closing the tab or reloading leaves immediately, so a person who really leaves is gone at once. Someone who opens the chat in a second window takes over their session and the first window is closed.
+- **Login page** is compact: the Join button is on the first screen on laptops and phones. The caution banner is one line.
+- **Jobs & Careers room** (button "Jobs" in the header): see below.
+
+### Jobs & Careers (admin: Resumes, Recruiters, Job openings, Job leads)
+1. **Job seekers** post a resume (name, private mobile, city, job wanted, skills, experience, education, expected salary, short summary, optional PDF up to 1 MB). It is NOT visible until you approve it in /admin > Resumes (the PDF is available there to check for phone numbers; you can reject with a reason the candidate sees). Any later edit sends it back for approval. Candidates can edit, renew (60 days), or delete it at any time.
+2. **Recruiters** register with name, company and mobile. You approve them in /admin > Recruiters (call the number to verify the company). Only approved recruiters can browse resumes, filter by skill, city, experience and job type, and download the PDF.
+3. **Privacy by design:** recruiters never see a mobile number or e-mail. They see "Priya N." plus the profile. To talk to a candidate they press "Ask to contact"; the candidate sees the request (company, message) and chooses Accept or Decline. Only after Accept does the request appear in /admin > Job leads with both mobile numbers, so you connect them and press Connected.
+4. **Job openings:** approved recruiters post jobs (you approve each in /admin > Job openings). Everyone can browse them; a candidate with an approved resume taps "Apply with my resume" and you see the application in Job leads. Job posts that ask candidates for a fee, deposit or "registration charge" are refused automatically.
+5. Safety: reports (Report button on jobs and resumes) reach /admin > Reports; recruiters are rate limited (searches, downloads, contact requests); every resume download is written to the activity log; resume PDFs containing scripts or attachments are refused (a simple check, not an antivirus).
+6. Resumes and jobs expire automatically (RESUME_DAYS / JOB_DAYS). Resumes contain personal data: publish a privacy policy that says who can see it and how long you keep it, and check the data-protection rules with a lawyer.
+
+## What was new in v4
 - Private chat: the sender chooses per chat whether the other person may save files ("Let them save my files", off by default). Off = pictures are shown view-only (drawn on a canvas with the receiver's nickname across them, no download link, right-click blocked). PDFs can only be sent with saving allowed. Screenshots cannot be prevented by any website; the watermark only shows who leaked one.
 - "Typing…" is shown to the other person while you type in a private chat.
 - The x on a private chat ENDS it for both people; "–" only hides it. When someone leaves (or closes the site) the chat ends and a NEW request is needed after they come back.

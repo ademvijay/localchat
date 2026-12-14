@@ -41,6 +41,14 @@ const TABLES = [
   'CREATE TABLE IF NOT EXISTS orders (id SERIAL PRIMARY KEY, at TIMESTAMPTZ, ref TEXT, listing_id INTEGER, poster_id INTEGER, buyer_nick TEXT, buyer_ip TEXT, amount INTEGER, fee INTEGER, utr TEXT, status TEXT, payout_ref TEXT, note TEXT)',
   'CREATE TABLE IF NOT EXISTS enquiries (id SERIAL PRIMARY KEY, at TIMESTAMPTZ, listing_id INTEGER, nick TEXT, ip TEXT, phone TEXT, message TEXT, status TEXT)',
   // status = new | grouped | contacted | closed
+  // ---- Jobs & Careers ----
+  // status = pending | approved | rejected | hidden. phone is private (admin only). file = optional PDF resume (BYTEA).
+  'CREATE TABLE IF NOT EXISTS resumes (id SERIAL PRIMARY KEY, at TIMESTAMPTZ, updated TIMESTAMPTZ, expires TIMESTAMPTZ, key_hash TEXT, ip TEXT, name TEXT, display_name TEXT, phone TEXT, city TEXT, headline TEXT, skills TEXT, exp INTEGER, education TEXT, summary TEXT, expected TEXT, jobtype TEXT, share_file INTEGER, file BYTEA, file_size INTEGER, file_hash TEXT, status TEXT, note TEXT)',
+  'CREATE TABLE IF NOT EXISTS recruiters (id SERIAL PRIMARY KEY, at TIMESTAMPTZ, name TEXT, company TEXT, phone TEXT, city TEXT, key_hash TEXT, ip TEXT, status TEXT)',
+  // status = pending | active | filled | removed
+  'CREATE TABLE IF NOT EXISTS jobs (id SERIAL PRIMARY KEY, at TIMESTAMPTZ, expires TIMESTAMPTZ, recruiter_id INTEGER, title TEXT, company TEXT, descr TEXT, city TEXT, category TEXT, jobtype TEXT, exp TEXT, salary TEXT, status TEXT)',
+  // kind = contact (recruiter asks a candidate) | apply (candidate applies to a job); status = new | accepted | declined | connected | closed
+  'CREATE TABLE IF NOT EXISTS job_leads (id SERIAL PRIMARY KEY, at TIMESTAMPTZ, kind TEXT, resume_id INTEGER, job_id INTEGER, recruiter_id INTEGER, message TEXT, status TEXT)',
   'CREATE TABLE IF NOT EXISTS trips (id SERIAL PRIMARY KEY, at TIMESTAMPTZ, ref TEXT, nick TEXT, age INTEGER, gender TEXT, ip TEXT, destination TEXT, start_date TEXT, end_date TEXT, people INTEGER, budget TEXT, notes TEXT, phone TEXT, status TEXT, group_name TEXT, admin_note TEXT)'
 ];
 const init = async () => { for (const t of TABLES) await pool.query(t); };
@@ -50,9 +58,11 @@ const init = async () => { for (const t of TABLES) await pool.query(t); };
 const purge = async days => {
   const cutoff = new Date(Date.now() - days * 864e5).toISOString();
   const nowIso = new Date().toISOString(), dayAgo = new Date(Date.now() - 864e5).toISOString();
-  await Promise.all([['sessions', 'login_at'], ['logs', 'at'], ['reports', 'at'], ['enquiries', 'at'], ['trips', 'at']]
+  await Promise.all([['sessions', 'login_at'], ['logs', 'at'], ['reports', 'at'], ['enquiries', 'at'], ['trips', 'at'], ['job_leads', 'at']]
     .map(([t, c]) => q(`DELETE FROM ${t} WHERE ${c} < $1`, [cutoff])));
   await q('DELETE FROM listings WHERE expires < $1', [nowIso]);
+  await q('DELETE FROM resumes WHERE expires < $1', [nowIso]);   // resumes and job openings expire on their own
+  await q('DELETE FROM jobs WHERE expires < $1', [nowIso]);
   await q('DELETE FROM media WHERE listing_id IS NOT NULL AND listing_id NOT IN (SELECT id FROM listings)');
   await q('DELETE FROM media WHERE listing_id IS NULL AND at < $1', [dayAgo]);   // abandoned uploads
 };

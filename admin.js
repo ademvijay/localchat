@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const path = require('path');
 const sec = require('./security');
 
-module.exports = ({ io, users, bans, q, log, kick, market }) => {
+module.exports = ({ io, users, bans, q, log, kick, market, jobs }) => {
   const r = express.Router();
   const U = process.env.ADMIN_USER, P = process.env.ADMIN_PASS;
   const weak = !!P && sec.weakPassword(P);
@@ -172,6 +172,52 @@ module.exports = ({ io, users, bans, q, log, kick, market }) => {
     }
     log('trip_group', 'admin', `${rows.length} request(s) -> ${st} ${group}`);
     res.json({ ok: true, updated: rows.length });
+  });
+
+  // ---------------- jobs & careers ----------------
+  r.get('/api/recruiters', async (_, res) => res.json(await q('SELECT id, at, name, company, phone, city, ip, status FROM recruiters ORDER BY id DESC LIMIT 500')));
+  r.post('/api/recruiter-status', async (req, res) => {
+    const st = ['approved', 'rejected', 'suspended', 'pending'].includes(req.body.status) ? req.body.status : null;
+    if (!st) return res.status(400).json({ error: 'Invalid status.' });
+    await q('UPDATE recruiters SET status = $1 WHERE id = $2', [st, num(req.body.id)]);
+    log('recruiter_' + st, 'admin', '#' + num(req.body.id)); res.json({ ok: true });
+  });
+
+  r.get('/api/resumes', async (_, res) => res.json(await q(
+    'SELECT id, at, updated, expires, name, phone, city, headline, skills, exp, education, summary, expected, jobtype, share_file, file_size, file_hash, status, note FROM resumes ORDER BY (CASE WHEN status = \'pending\' THEN 0 ELSE 1 END), id DESC LIMIT 500')));
+  r.post('/api/resume-status', async (req, res) => {
+    const st = ['approved', 'rejected', 'hidden', 'pending'].includes(req.body.status) ? req.body.status : null;
+    if (!st) return res.status(400).json({ error: 'Invalid status.' });
+    const id = num(req.body.id), note = st === 'approved' ? '' : txt(req.body.note, 200);
+    await q('UPDATE resumes SET status = $1, note = $2 WHERE id = $3', [st, note, id]);
+    log('resume_' + st, 'admin', '#' + id); if (jobs) jobs.notifyResume(id); res.json({ ok: true });
+  });
+  r.get('/api/resume-file/:id', async (req, res) => {
+    const buf = jobs ? await jobs.fileOf(num(req.params.id)) : null;
+    if (!buf) return res.status(404).send('No file.');
+    log('resume_file_view', 'admin', '#' + num(req.params.id));
+    res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="resume-${num(req.params.id)}.pdf"`, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" }).end(buf);
+  });
+
+  r.get('/api/openings', async (_, res) => res.json(await q(
+    'SELECT j.id, j.at, j.title, j.company, j.descr, j.city, j.category, j.jobtype, j.exp, j.salary, j.status, rc.name AS recruiter, rc.phone AS recruiter_phone FROM jobs j LEFT JOIN recruiters rc ON rc.id = j.recruiter_id ORDER BY (CASE WHEN j.status = \'pending\' THEN 0 ELSE 1 END), j.id DESC LIMIT 300')));
+  r.post('/api/opening-status', async (req, res) => {
+    const st = ['active', 'pending', 'removed', 'filled'].includes(req.body.status) ? req.body.status : null;
+    if (!st) return res.status(400).json({ error: 'Invalid status.' });
+    await q('UPDATE jobs SET status = $1 WHERE id = $2', [st, num(req.body.id)]);
+    log('job_' + st, 'admin', '#' + num(req.body.id)); res.json({ ok: true });
+  });
+
+  // Where the admin connects people: a candidate accepted a recruiter's request, or applied to a job. Both phone numbers are shown here, nowhere else.
+  r.get('/api/job-leads', async (_, res) => res.json(await q(
+    `SELECT l.id, l.at, l.kind, l.status, l.message, r.name AS candidate, r.phone AS candidate_phone, r.headline, rc.name AS recruiter, rc.company, rc.phone AS recruiter_phone, j.title AS job
+     FROM job_leads l LEFT JOIN resumes r ON r.id = l.resume_id LEFT JOIN recruiters rc ON rc.id = l.recruiter_id LEFT JOIN jobs j ON j.id = l.job_id
+     ORDER BY (CASE WHEN l.status = 'accepted' THEN 0 WHEN l.kind = 'apply' AND l.status = 'new' THEN 0 ELSE 1 END), l.id DESC LIMIT 300`)));
+  r.post('/api/job-lead-status', async (req, res) => {
+    const st = ['connected', 'closed', 'new'].includes(req.body.status) ? req.body.status : null;
+    if (!st) return res.status(400).json({ error: 'Invalid status.' });
+    await q('UPDATE job_leads SET status = $1 WHERE id = $2', [st, num(req.body.id)]);
+    log('lead_' + st, 'admin', '#' + num(req.body.id)); if (jobs) jobs.notifyLead(num(req.body.id)); res.json({ ok: true });
   });
   return r;
 };
