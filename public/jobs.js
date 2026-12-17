@@ -65,8 +65,8 @@
     const fld = (id, lab, el, help) => { F[id] = el; el.id = 'rs-' + id; return [label(lab, 'rs-' + id), el, help ? h('div', { class: 'small' }, help) : null]; };
     const status = h('div', {}, err ? msg(err, true) : null);
     const file = h('input', { type: 'file', accept: 'application/pdf', id: 'rs-file' });
-    const share = h('input', { type: 'checkbox', id: 'rs-share' }), consent = h('input', { type: 'checkbox', id: 'rs-consent' });
-    share.checked = cur ? cur.shareFile : true;
+    const share = h('input', { type: 'checkbox', id: 'rs-share' }), consent = h('input', { type: 'checkbox', id: 'rs-consent' }), alertsBox = h('input', { type: 'checkbox', id: 'rs-alerts' });
+    share.checked = cur ? cur.shareFile : true; alertsBox.checked = cur ? cur.alerts : true;
     const body = h('div', { class: 'mkcard' }, h('h3', {}, cur ? 'Edit your resume' : 'Post your resume'),
       h('p', { class: 'small' }, 'Recruiters verified by the LocalChat team can see your resume after our team approves it. Your mobile number is never shown to anyone except the LocalChat team. Recruiters can only ask to contact you, and you choose whether to accept.'),
       ...fld('name', 'Your name', txt('Full name', { maxlength: 40 })), ...fld('phone', 'Mobile number (private: only the LocalChat team sees it)', txt('10-digit mobile', { inputmode: 'numeric', maxlength: 14 })),
@@ -79,6 +79,7 @@
       label('Resume file (optional PDF, up to 1 MB)', 'rs-file'), file,
       h('div', { class: 'small' }, 'Remove your phone number and e-mail from the PDF before uploading: recruiters will see the file. PDFs with scripts or attachments are refused.'),
       h('label', { class: 'check', for: 'rs-share', style: 'font-weight:400' }, share, 'Let approved recruiters download my resume file'),
+      h('label', { class: 'check', for: 'rs-alerts', style: 'font-weight:400' }, alertsBox, 'Alert me when a new job matches my skills'),
       h('label', { class: 'check', for: 'rs-consent', style: 'font-weight:400' }, consent, 'I agree that LocalChat-approved recruiters can see my resume, and that LocalChat keeps it for 60 days unless I delete it earlier.'));
     if (cur) { F.name.value = cur.name; F.phone.value = cur.phone; F.city.value = cur.city; F.headline.value = cur.headline; F.skills.value = cur.skills; F.exp.value = cur.exp; F.education.value = cur.education || ''; F.jobtype.value = cur.jobtype || ''; F.expected.value = cur.expected || ''; F.summary.value = cur.summary || ''; }
     const go = h('button', { class: 'btn pri', type: 'button' }, cur ? 'Save changes and send for approval' : 'Save and send for approval');
@@ -88,7 +89,7 @@
       try {
         const f = file.files[0]; if (f && (f.type !== 'application/pdf' || f.size > 1e6)) throw new Error('The resume file must be a PDF smaller than 1 MB.');
         const r = await call('resume-save', { key: saved ? key : undefined, name: F.name.value, phone: F.phone.value, city: F.city.value, headline: F.headline.value, skills: F.skills.value, exp: F.exp.value,
-          education: F.education.value, summary: F.summary.value, expected: F.expected.value, jobtype: F.jobtype.value, shareFile: share.checked, consent: consent.checked });
+          education: F.education.value, summary: F.summary.value, expected: F.expected.value, jobtype: F.jobtype.value, shareFile: share.checked, alerts: alertsBox.checked, consent: consent.checked });
         if (!r.ok) throw new Error(r.err);
         if (r.key) { key = r.key; localStorage.setItem(RKEY, r.key); } saved = true;   // from here on, pressing the button again updates this resume instead of creating another
         if (f) {
@@ -120,6 +121,7 @@
         act('Renew for 60 days', async () => { const x = await call('resume-renew', { key }); out.replaceChildren(msg(x.ok ? 'Renewed.' : x.err, !x.ok)); if (x.ok) M.refresh(); }),
         act('Delete my resume', async () => { if (!confirm('Delete your resume and all requests for it? This cannot be undone.')) return; const x = await call('resume-delete', { key }); if (x.ok) { localStorage.removeItem(RKEY); M.refresh(); } else out.replaceChildren(msg(x.err, true)); }, 'warn')),
       out, h('div', { class: 'mkmsg' }, 'Your resume key (save it to manage this resume on another phone): ', h('br'), h('b', { style: 'word-break:break-all;user-select:all' }, key))));
+    root.append(matchesCard(c, key));
     const leads = h('div', { class: 'mkcard' }, h('h3', {}, 'Requests and applications'));
     if (!r.leads.length) leads.append(h('p', { class: 'small' }, 'Nothing yet. When a recruiter wants to talk to you, the request appears here and you choose whether to accept.'));
     r.leads.forEach(l => {
@@ -132,6 +134,26 @@
       leads.append(h('div', { class: 'mkrow' }, h('span', {}, h('b', {}, who), ' wants to contact you', l.message ? h('div', { class: 'small' }, '“' + l.message + '”') : null), right));
     });
     root.append(leads); return root;
+  }
+
+  // Jobs that match the skills on this resume (filled in after the page is shown). New ones are marked; opening the list marks them as seen.
+  function matchesCard(c, key) {
+    const card = h('div', { class: 'mkcard' }, h('h3', {}, 'Jobs that match your skills')), list = h('div'), toggle = h('button', { class: 'btn', type: 'button' });
+    const paint = on => { c.alerts = on; toggle.textContent = on ? 'Turn job alerts off' : 'Turn job alerts on'; };   // c is the resume the Edit form is filled from, so keep it in step
+    paint(c.alerts);
+    toggle.onclick = async () => { toggle.disabled = true; const r = await call('resume-alerts', { key, on: !(toggle.dataset.on === '1' || (toggle.dataset.on === undefined && c.alerts)) }); toggle.disabled = false;
+      if (r.ok) { toggle.dataset.on = r.alerts ? '1' : '0'; paint(r.alerts); load(); } };
+    async function load() {
+      list.replaceChildren(h('p', { class: 'small' }, 'Loading…')); const r = await call('job-matches', { key });
+      if (!r.ok) return list.replaceChildren(msg(r.err, true)); paint(r.alerts); toggle.dataset.on = r.alerts ? '1' : '0';
+      if (!r.alerts) return list.replaceChildren(h('p', { class: 'small' }, 'Job alerts are off. Turn them on to be told when a job matches your skills.'));
+      if (!r.approved) return list.replaceChildren(h('p', { class: 'small' }, 'Alerts start as soon as your resume is approved. We will also show the jobs that are already open.'));
+      list.replaceChildren(...(r.matches.length ? r.matches.map(m => h('button', { type: 'button', class: 'mkc', style: 'margin-bottom:8px;width:100%', onclick: () => jobDetail({ ...m, mine: false }) },
+        h('div', { class: 'mkc-b' }, h('b', {}, m.title, m.isNew ? h('span', { class: 'badge', style: 'margin-left:8px' }, 'NEW') : null), h('span', {}, `${m.company} · ${m.city} · ${m.jobtype}`), h('small', {}, 'Matches your skills: ' + m.why))))
+        : [h('p', { class: 'small' }, 'No matching jobs yet. We will tell you here and in the chat as soon as one is posted.')]));
+    }
+    card.append(h('p', { class: 'small' }, 'When a new job mentions your skills, in your city (or work from home), you get an alert here and in the chat. Turn on browser notifications in the Alerts button to also hear about it when this tab is in the background.'), toggle, list);
+    load(); return card;
   }
 
   // =========================================================== HIRE TALENT (recruiters)
@@ -211,7 +233,7 @@
     async mine() {
       const r = await call('job-mine'), card = h('div', { class: 'mkcard' }, h('h3', {}, 'Your jobs')); if (!r.ok) return msg(r.err, true);
       if (!r.jobs.length) card.append(h('p', { class: 'small' }, 'No jobs yet.'));
-      r.jobs.forEach(j => card.append(h('div', { class: 'mkrow' }, h('span', {}, h('b', {}, j.title), ` · ${j.city} `, h('span', { class: 'badge' }, STATUS[j.status] || j.status)),
+      r.jobs.forEach(j => card.append(h('div', { class: 'mkrow' }, h('span', {}, h('b', {}, j.title), ` · ${j.city} `, h('span', { class: 'badge' }, STATUS[j.status] || j.status), j.status === 'active' ? h('span', { class: 'badge' }, `${j.matches} candidate${j.matches === 1 ? '' : 's'} matched`) : null),
         h('span', {}, ...(j.status === 'active' ? [h('button', { class: 'btn', type: 'button', onclick: async () => { await call('job-update', { id: j.id, status: 'filled' }); M.refresh(); } }, 'Mark filled')] : []),
           ...(j.status !== 'removed' && j.status !== 'filled' ? [h('button', { class: 'btn warn', type: 'button', onclick: async () => { if (confirm('Remove this job?')) { await call('job-update', { id: j.id, status: 'removed' }); M.refresh(); } } }, 'Remove')] : [])))));
       return card;
@@ -258,9 +280,15 @@
     else t = l.kind === 'contact' ? ({ new: 'A recruiter wants to contact you. Open Jobs > My resume to accept or decline.', connected: 'LocalChat has connected you with a recruiter.' }[l.status]) : (l.status === 'connected' ? 'LocalChat has connected you with the recruiter you applied to.' : null);
     if (t) addSys(t); if (here(['resume', 'hire'])) M.refresh();
   });
-  socket.on('joined', () => {   // after a reconnect, tell the server who we are again so notifications keep arriving
+  let announced = -1;
+  socket.on('job-match', m => {   // a job that suits this candidate was just posted (or their resume was approved and jobs already match)
+    const t = m.count > 1 ? `${m.count} jobs match your skills, for example "${m.title}" at ${m.company}. Open Jobs > My resume.` : `New job for you: ${m.title} at ${m.company}${m.city ? ' (' + m.city + ')' : ''}. Open Jobs > My resume.`;
+    addSys(t); alertMe('job', m.count > 1 ? `${m.count} jobs match your skills` : m.title); if (here(['resume'])) M.refresh();
+  });
+  socket.on('joined', async () => {   // after a reconnect, tell the server who we are again so notifications keep arriving
     const rk = localStorage.getItem(RKEY), hk = localStorage.getItem(HKEY);
-    if (rk) call('resume-mine', { key: rk }); if (hk) call('recruiter-login', { key: hk });
+    if (rk) { const r = await call('resume-mine', { key: rk }); const n = r.ok && r.resume.alerts ? r.resume.newMatches : 0; if (n > 0 && n !== announced) { announced = n; addSys(`You have ${n} new job match${n === 1 ? '' : 'es'}. Open Jobs > My resume.`); } }
+    if (hk) call('recruiter-login', { key: hk });
   });
 
   M.register('jobs', { title: 'Jobs & Careers', tabs: [['jobs', 'Find jobs'], ['resume', 'My resume'], ['hire', 'Hire talent']], views: { jobs: jobsBrowse, resume: resumeView, hire: hireView } });

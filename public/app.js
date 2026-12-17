@@ -65,12 +65,12 @@ function alertMe(kind, nick, w) {
   if (!bg && w && !w.el.classList.contains('min')) return;
   if (alerts.sound) beep(kind === 'call' ? 'call' : 'msg');
   if (!bg) return;
-  unseen++; document.title = `(${unseen}) New message · LocalChat`;
+  unseen++; document.title = `(${unseen}) ${kind === 'job' ? 'New job match' : 'New message'} · LocalChat`;
   if (alerts.note && 'Notification' in window && Notification.permission === 'granted' && Date.now() - lastNote > 3000) {
     lastNote = Date.now();
-    const text = { msg: `New message from ${nick}`, req: `${nick} wants to chat privately`, call: `${nick} is calling you`, room: `New messages in ${room}` }[kind];
+    const text = { msg: `New message from ${nick}`, req: `${nick} wants to chat privately`, call: `${nick} is calling you`, room: `New messages in ${room}`, job: `New job for you: ${nick}` }[kind];
     try {   // the notification names the sender but never shows the message itself (lock screens and shared screens)
-      const n = new Notification(text, { body: 'Open LocalChat to reply.', tag: 'localchat-' + kind + (w ? w.id : '') });
+      const n = new Notification(text, { body: kind === 'job' ? 'Open LocalChat > Jobs to see it.' : 'Open LocalChat to reply.', tag: 'localchat-' + kind + (w ? w.id : '') });
       n.onclick = () => { window.focus(); if (w && wins.has(w.id)) toggleMin(w, false); n.close(); };
     } catch { /* some mobile browsers only allow notifications from a service worker */ }
   }
