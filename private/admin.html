@@ -8,7 +8,7 @@
 @media (prefers-color-scheme:dark){:root{--bg:#0d1a18;--panel:#14262a;--ink:#e3f1ee;--mute:#8aa8a1;--line:#254039;--accent:#2dd4bf}}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink)}
 header{background:var(--panel);border-bottom:1px solid var(--line);padding:12px 16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;position:sticky;top:0}
-header b{font-size:1.1rem}nav{display:flex;gap:6px;flex-wrap:wrap}
+header b{font-size:1.1rem}nav{display:flex;gap:6px;flex-wrap:wrap}nav button.todo{background:#f6b21b;color:#222;border-color:#f6b21b;font-weight:700}#ver{opacity:.7}
 button,input,select{font:inherit;color:inherit;padding:6px 12px;border:1px solid var(--line);border-radius:6px;background:var(--panel)}
 button{cursor:pointer}button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 #bc{display:flex;gap:6px;margin-left:auto}#bc input{width:240px}
@@ -20,7 +20,7 @@ th{color:var(--mute);font-weight:600}td button{margin-right:4px;padding:3px 8px}
 </style>
 </head>
 <body>
-<header><b>LocalChat admin</b><nav id="nav"></nav>
+<header><b>LocalChat admin</b><span id="ver" class="small" title="Build"></span><nav id="nav"></nav>
 <div id="bc"><input id="bctext" maxlength="300" placeholder="Announcement to all users"><button id="bcgo">Broadcast</button></div></header>
 <div id="tools"></div><div id="view"></div>
 <script src="/admin/app.js"></script>

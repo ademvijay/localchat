@@ -36,7 +36,16 @@ function preview(l) {
 }
 Object.entries(TABS).forEach(([k, v]) => { const b = document.createElement('button'); b.id = 't-' + k; b.textContent = v; b.onclick = () => go(k); $('nav').append(b); });
 
-const act = async (path, body, msg) => { if (msg && !confirm(msg)) return; try { await api(path, body); } catch (e) { alert(e.message); } go(tab); };
+// number of items waiting for you in each tab, shown as a badge on the tab
+async function counts() {
+  try {
+    const c = await api('counts');
+    Object.entries(TABS).forEach(([k, v]) => { const b = $('t-' + k), n = c[k] || 0; if (b) { b.textContent = v + (n ? ` (${n})` : ''); b.classList.toggle('todo', n > 0); } });
+  } catch { /* the badges are a convenience; the tabs still work */ }
+}
+api('version').then(v => { $('ver').textContent = v.build; }).catch(() => {});
+setInterval(counts, 30000); counts();
+const act = async (path, body, msg) => { if (msg && !confirm(msg)) return; try { await api(path, body); } catch (e) { alert(e.message); } go(tab); counts(); };
 
 function table(cols, rows, actions = []) {
   const w = document.createElement('div');
