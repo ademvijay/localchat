@@ -18,6 +18,7 @@ Environment variables (set in Render > Environment):
     MAX_CONN_PER_IP max open connections per address (default 20), MAX_USERS (default 5000), JOIN_PER_MIN per address (default 15)
     MAX_PRIVATE_CHATS  private chats one person can have open at the same time (default 5)
     RECONNECT_GRACE_SECONDS  how long a person whose connection dropped (for example a phone that switched to another app) stays in the room as "away" before they are removed (default 130)
+    RESUMES_PER_IP_DAY  new resumes one network can create per day (default 3). Mobile networks share addresses: raise it if real users are refused.
     RESUME_DAYS     how long a resume stays live before it expires (default 60); JOB_DAYS for job openings (default 30)
     AUTO_APPROVE_JOBS  set to 1 to publish recruiters' job openings without your approval (resumes and recruiters always need your approval)
     ADMIN_ALLOWED_IPS  optional, comma separated addresses allowed to open /admin (leave empty to allow any). Only use it with a fixed IP, or you can lock yourself out.
@@ -34,7 +35,14 @@ Run locally:
     ADMIN_USER=admin ADMIN_PASS=change-me UPI_ID=you@upi npm start     (Windows PowerShell: $env:ADMIN_USER="admin"; $env:ADMIN_PASS="change-me"; $env:UPI_ID="you@upi"; npm start)
     Site: http://localhost:3000   Admin: http://localhost:3000/admin
 
-## What's new (v5)
+## What's new (v6)
+- **Job-match alerts.** When a job goes live (you approve it, or AUTO_APPROVE_JOBS=1) every candidate whose skills fit it is alerted: a line in the chat, the small sound and a browser notification (if switched on in Alerts), and a "Jobs that match your skills" list on the My resume tab with NEW marks and the skills that matched. When a candidate's resume is approved, the jobs that are already open and suit it are shown too (one summary alert). Candidates can switch alerts off on the resume page or the form. Alerts only reach people who are in the chat; the list is waiting for the others next time (a text message or e-mail alert needs a paid service and is not included).
+- **How a match is decided:** a skill in the job title counts double, a skill in the description counts once, the role the candidate wants in the job title counts double; very common skills (communication, teamwork, English...) count half. At least 2 points are needed. The job must be in the candidate's city (or "Work from home") and of the job type they asked for. At most 10 live pop-ups per candidate per day; the list always has everything.
+- **Privacy:** recruiters see only how many candidates matched a job ("3 candidates matched"), never who. Admin > Job openings shows the same count.
+- **Admin page:** the header shows the build label ("v6 · Jobs alerts"), so you can tell which version is live. Each tab shows how many items wait for you, for example "Resumes (2)", highlighted in yellow.
+- **Upgrade:** the app adds the new `alerts` column to an existing resumes table by itself when it starts (tested on PostgreSQL 16 with a database created by v5). Existing resumes keep working and have alerts on.
+
+## What was new in v5
 - **Phones no longer lose the chat when you open another app.** A dropped connection keeps the person in the room as "away" for a couple of minutes and the browser quietly reconnects to the same session (same private chats, missed room messages delivered). A "Reconnecting…" bar shows meanwhile. If the page itself was reloaded or the server restarted, the browser joins again by itself with the nickname it used. Closing the tab or reloading leaves immediately, so a person who really leaves is gone at once. Someone who opens the chat in a second window takes over their session and the first window is closed.
 - **Login page** is compact: the Join button is on the first screen on laptops and phones. The caution banner is one line.
 - **Jobs & Careers room** (button "Jobs" in the header): see below.

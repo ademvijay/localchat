@@ -3,6 +3,7 @@ const express = require('express');
 const crypto = require('crypto');
 const path = require('path');
 const sec = require('./security');
+const BUILD = 'v6 · Jobs alerts';   // shown in the admin header: if you do not see this label, an older copy is running
 
 module.exports = ({ io, users, bans, q, log, kick, market, jobs }) => {
   const r = express.Router();
@@ -104,6 +105,18 @@ module.exports = ({ io, users, bans, q, log, kick, market, jobs }) => {
     res.json({ ok: true });
   });
 
+  // Build label (so you can tell which version is live) and the number of items waiting for you in each tab (shown as badges).
+  r.get('/api/version', (_, res) => res.json({ build: BUILD }));
+  r.get('/api/counts', async (_, res) => {
+    const n = async sql => Number(((await q(sql))[0] || {}).n) || 0;
+    const [sellers, listings, orders, enquiries, trips, reports, resumes, recruiters, openings, jobleads] = await Promise.all([
+      n("SELECT COUNT(*) AS n FROM posters WHERE status = 'pending'"), n("SELECT COUNT(*) AS n FROM listings WHERE status = 'pending'"), n("SELECT COUNT(*) AS n FROM orders WHERE status = 'payment_submitted'"),
+      n("SELECT COUNT(*) AS n FROM enquiries WHERE status = 'new'"), n("SELECT COUNT(*) AS n FROM trips WHERE status = 'new'"), n("SELECT COUNT(*) AS n FROM reports WHERE status = 'open'"),
+      n("SELECT COUNT(*) AS n FROM resumes WHERE status = 'pending'"), n("SELECT COUNT(*) AS n FROM recruiters WHERE status = 'pending'"), n("SELECT COUNT(*) AS n FROM jobs WHERE status = 'pending'"),
+      n("SELECT COUNT(*) AS n FROM job_leads WHERE status = 'accepted' OR (kind = 'apply' AND status = 'new')")]);
+    res.json({ sellers, listings, orders, enquiries, trips, reports, resumes, recruiters, openings, jobleads });
+  });
+
   // ---------------- marketplace / real estate / travel ----------------
   const num = v => parseInt(v);
   const txt = (v, n) => String(v ?? '').replace(/[\u0000-\u001f<>]/g, ' ').trim().slice(0, n);
@@ -190,7 +203,8 @@ module.exports = ({ io, users, bans, q, log, kick, market, jobs }) => {
     if (!st) return res.status(400).json({ error: 'Invalid status.' });
     const id = num(req.body.id), note = st === 'approved' ? '' : txt(req.body.note, 200);
     await q('UPDATE resumes SET status = $1, note = $2 WHERE id = $3', [st, note, id]);
-    log('resume_' + st, 'admin', '#' + id); if (jobs) jobs.notifyResume(id); res.json({ ok: true });
+    log('resume_' + st, 'admin', '#' + id); if (jobs) { jobs.notifyResume(id); if (st === 'approved') jobs.matchResume(id); }   // an approved resume is matched against the jobs that are already live
+    res.json({ ok: true });
   });
   r.get('/api/resume-file/:id', async (req, res) => {
     const buf = jobs ? await jobs.fileOf(num(req.params.id)) : null;
@@ -199,13 +213,17 @@ module.exports = ({ io, users, bans, q, log, kick, market, jobs }) => {
     res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="resume-${num(req.params.id)}.pdf"`, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" }).end(buf);
   });
 
-  r.get('/api/openings', async (_, res) => res.json(await q(
-    'SELECT j.id, j.at, j.title, j.company, j.descr, j.city, j.category, j.jobtype, j.exp, j.salary, j.status, rc.name AS recruiter, rc.phone AS recruiter_phone FROM jobs j LEFT JOIN recruiters rc ON rc.id = j.recruiter_id ORDER BY (CASE WHEN j.status = \'pending\' THEN 0 ELSE 1 END), j.id DESC LIMIT 300')));
+  r.get('/api/openings', async (_, res) => {
+    const rows = await q('SELECT j.id, j.at, j.title, j.company, j.descr, j.city, j.category, j.jobtype, j.exp, j.salary, j.status, rc.name AS recruiter, rc.phone AS recruiter_phone FROM jobs j LEFT JOIN recruiters rc ON rc.id = j.recruiter_id ORDER BY (CASE WHEN j.status = \'pending\' THEN 0 ELSE 1 END), j.id DESC LIMIT 300');
+    const cnt = await q('SELECT job_id, COUNT(*) AS n FROM job_matches GROUP BY job_id');
+    res.json(rows.map(x => ({ ...x, matches: Number((cnt.find(c => c.job_id === x.id) || {}).n) || 0 })));
+  });
   r.post('/api/opening-status', async (req, res) => {
     const st = ['active', 'pending', 'removed', 'filled'].includes(req.body.status) ? req.body.status : null;
     if (!st) return res.status(400).json({ error: 'Invalid status.' });
     await q('UPDATE jobs SET status = $1 WHERE id = $2', [st, num(req.body.id)]);
-    log('job_' + st, 'admin', '#' + num(req.body.id)); res.json({ ok: true });
+    log('job_' + st, 'admin', '#' + num(req.body.id)); if (st === 'active' && jobs) jobs.matchJob(num(req.body.id));   // alert the candidates this job suits
+    res.json({ ok: true });
   });
 
   // Where the admin connects people: a candidate accepted a recruiter's request, or applied to a job. Both phone numbers are shown here, nowhere else.

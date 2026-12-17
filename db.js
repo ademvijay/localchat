@@ -43,15 +43,22 @@ const TABLES = [
   // status = new | grouped | contacted | closed
   // ---- Jobs & Careers ----
   // status = pending | approved | rejected | hidden. phone is private (admin only). file = optional PDF resume (BYTEA).
-  'CREATE TABLE IF NOT EXISTS resumes (id SERIAL PRIMARY KEY, at TIMESTAMPTZ, updated TIMESTAMPTZ, expires TIMESTAMPTZ, key_hash TEXT, ip TEXT, name TEXT, display_name TEXT, phone TEXT, city TEXT, headline TEXT, skills TEXT, exp INTEGER, education TEXT, summary TEXT, expected TEXT, jobtype TEXT, share_file INTEGER, file BYTEA, file_size INTEGER, file_hash TEXT, status TEXT, note TEXT)',
+  'CREATE TABLE IF NOT EXISTS resumes (id SERIAL PRIMARY KEY, at TIMESTAMPTZ, updated TIMESTAMPTZ, expires TIMESTAMPTZ, key_hash TEXT, ip TEXT, name TEXT, display_name TEXT, phone TEXT, city TEXT, headline TEXT, skills TEXT, exp INTEGER, education TEXT, summary TEXT, expected TEXT, jobtype TEXT, share_file INTEGER, file BYTEA, file_size INTEGER, file_hash TEXT, status TEXT, note TEXT, alerts INTEGER DEFAULT 1)',
   'CREATE TABLE IF NOT EXISTS recruiters (id SERIAL PRIMARY KEY, at TIMESTAMPTZ, name TEXT, company TEXT, phone TEXT, city TEXT, key_hash TEXT, ip TEXT, status TEXT)',
   // status = pending | active | filled | removed
   'CREATE TABLE IF NOT EXISTS jobs (id SERIAL PRIMARY KEY, at TIMESTAMPTZ, expires TIMESTAMPTZ, recruiter_id INTEGER, title TEXT, company TEXT, descr TEXT, city TEXT, category TEXT, jobtype TEXT, exp TEXT, salary TEXT, status TEXT)',
   // kind = contact (recruiter asks a candidate) | apply (candidate applies to a job); status = new | accepted | declined | connected | closed
   'CREATE TABLE IF NOT EXISTS job_leads (id SERIAL PRIMARY KEY, at TIMESTAMPTZ, kind TEXT, resume_id INTEGER, job_id INTEGER, recruiter_id INTEGER, message TEXT, status TEXT)',
+  // a job that matches a candidate's skills (one row per candidate and job); seen = 0 until the candidate opens the list
+  'CREATE TABLE IF NOT EXISTS job_matches (id SERIAL PRIMARY KEY, at TIMESTAMPTZ, resume_id INTEGER, job_id INTEGER, score INTEGER, reason TEXT, seen INTEGER)',
   'CREATE TABLE IF NOT EXISTS trips (id SERIAL PRIMARY KEY, at TIMESTAMPTZ, ref TEXT, nick TEXT, age INTEGER, gender TEXT, ip TEXT, destination TEXT, start_date TEXT, end_date TEXT, people INTEGER, budget TEXT, notes TEXT, phone TEXT, status TEXT, group_name TEXT, admin_note TEXT)'
 ];
-const init = async () => { for (const t of TABLES) await pool.query(t); };
+// Changes to tables that may already exist in an older database (CREATE TABLE IF NOT EXISTS would not add them). Safe to run every start.
+const MIGRATIONS = ['ALTER TABLE resumes ADD COLUMN IF NOT EXISTS alerts INTEGER DEFAULT 1'];
+const init = async () => {
+  for (const t of TABLES) await pool.query(t);
+  for (const m of MIGRATIONS) { try { await pool.query(m); } catch (e) { console.error('Migration skipped:', e.message); } }
+};
 
 // Delete records older than N days (set RETENTION_DAYS; check Indian legal retention rules before lowering).
 // Orders are NOT purged (they are accounting records). Listings are removed when they expire.
@@ -63,6 +70,7 @@ const purge = async days => {
   await q('DELETE FROM listings WHERE expires < $1', [nowIso]);
   await q('DELETE FROM resumes WHERE expires < $1', [nowIso]);   // resumes and job openings expire on their own
   await q('DELETE FROM jobs WHERE expires < $1', [nowIso]);
+  await q('DELETE FROM job_matches WHERE job_id NOT IN (SELECT id FROM jobs) OR resume_id NOT IN (SELECT id FROM resumes)');
   await q('DELETE FROM media WHERE listing_id IS NOT NULL AND listing_id NOT IN (SELECT id FROM listings)');
   await q('DELETE FROM media WHERE listing_id IS NULL AND at < $1', [dayAgo]);   // abandoned uploads
 };

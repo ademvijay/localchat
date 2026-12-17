@@ -15,6 +15,7 @@ const RESUME_DAYS = parseInt(process.env.RESUME_DAYS) || 60;
 const JOB_DAYS = parseInt(process.env.JOB_DAYS) || 30;
 const AUTO_APPROVE_JOBS = process.env.AUTO_APPROVE_JOBS === '1';
 const MAX_FILE = 1e6;   // 1 MB resume PDF
+const RESUMES_PER_IP = parseInt(process.env.RESUMES_PER_IP_DAY) || 3;   // new resumes one network can create per day (shared mobile networks: raise it if real users are refused)
 
 const JOBTYPES = ['Full-time', 'Part-time', 'Internship', 'Contract', 'Work from home'];
 const CATEGORIES = ['IT & Software', 'Sales & Marketing', 'Customer Support', 'Accounts & Finance', 'Teaching', 'Healthcare', 'Engineering & Manufacturing',
@@ -35,6 +36,29 @@ const newKey = () => crypto.randomBytes(16).toString('hex');
 const displayName = n => { const w = n.split(' ').filter(Boolean); return w.length < 2 ? (w[0] || 'Candidate') : `${w[0]} ${w[w.length - 1][0].toUpperCase()}.`; };
 const addDays = d => new Date(Date.now() + d * 864e5).toISOString();
 const DANGEROUS_PDF = /\/(JavaScript|JS|Launch|EmbeddedFile|OpenAction|RichMedia|XFA|SubmitForm|ImportData)\b/;
+
+// ---- job-match alerts ----
+// A job matches a candidate when their skills appear in the job (a skill in the TITLE counts double, one in the description counts once),
+// or the job title contains the role they are looking for. Very common skills ("communication") count only half. Location and job type must fit.
+const GENERIC = new Set(['communication', 'teamwork', 'team work', 'ms office', 'microsoft office', 'leadership', 'hard working', 'hardworking', 'english', 'hindi', 'telugu', 'time management', 'problem solving', 'computer', 'basic computer', 'typing']);
+const STOPWORDS = new Set(['with', 'from', 'and', 'the', 'for', 'senior', 'junior', 'assistant']);
+const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const hasTerm = (text, term) => new RegExp(`(?<![a-z0-9+#.])${esc(term)}(?![a-z0-9+#])`, 'i').test(text);   // whole word; works for "c++", "node.js", ".net"
+const MATCH_MIN = 2, NOTICES_PER_DAY = 10;
+function scoreMatch(resume, job) {
+  const title = `${job.title} ${job.category}`.toLowerCase(), body = String(job.descr || '').toLowerCase(), hits = []; let score = 0;
+  for (const k of String(resume.skills || '').split(',').map(x => x.trim().toLowerCase()).filter(x => x.length >= 2)) {
+    const weight = GENERIC.has(k) ? 0.5 : null;
+    if (hasTerm(title, k)) { score += weight ?? 2; hits.push(k); } else if (hasTerm(body, k)) { score += weight ?? 1; hits.push(k); }
+  }
+  for (const w of String(resume.headline || '').toLowerCase().split(/[^a-z0-9+#.]+/).filter(x => x.length >= 4 && !STOPWORDS.has(x))) if (!hits.includes(w) && hasTerm(title, w)) { score += 2; hits.push(w); }
+  return { score, hits: [...new Set(hits)].slice(0, 6) };
+}
+const cityFits = (a, b) => { a = String(a || '').toLowerCase().trim(); b = String(b || '').toLowerCase().trim(); return !!a && !!b && (a.includes(b) || b.includes(a)); };
+const fits = (resume, job) => {
+  if (resume.jobtype && resume.jobtype !== job.jobtype && job.jobtype !== 'Work from home') return false;   // asked for full-time, job is an internship
+  return job.jobtype === 'Work from home' || cityFits(resume.city, job.city);
+};
 
 module.exports = ({ app, io, users, clean }) => {
   const rate = sec.rate;
@@ -90,6 +114,34 @@ module.exports = ({ app, io, users, clean }) => {
       if ((u.recruiter && u.recruiter.id === l.recruiter_id) || u.resumeId === l.resume_id) io.to(sid).emit('lead-update', { id: l.id, kind: l.kind, status: l.status, name: l.display_name, headline: l.headline, forRecruiter: !!(u.recruiter && u.recruiter.id === l.recruiter_id) });
     }
   };
+  const noticesToday = new Map();   // resume id -> [times]; keeps a busy day from flooding one person with live pop-ups (the list always has everything)
+  const canNotify = id => { const t = Date.now(), a = (noticesToday.get(id) || []).filter(x => t - x < 864e5); if (a.length >= NOTICES_PER_DAY) { noticesToday.set(id, a); return false; } a.push(t); noticesToday.set(id, a); return true; };
+  const notifyMatch = (resumeId, payload) => { if (!canNotify(resumeId)) return; for (const [sid, u] of users) if (u.resumeId === resumeId) io.to(sid).emit('job-match', payload); };
+  // A job went live: find every candidate it suits and tell them.
+  const matchJob = async jobId => {
+    try {
+      const job = (await q("SELECT id, title, company, descr, city, category, jobtype FROM jobs WHERE id = $1 AND status = 'active' AND expires > $2", [jobId, now()]))[0]; if (!job) return 0;
+      const cands = await q("SELECT id, skills, headline, city, jobtype FROM resumes WHERE status = 'approved' AND expires > $1 AND (alerts IS NULL OR alerts <> 0) LIMIT 5000", [now()]);
+      const done = new Set((await q('SELECT resume_id FROM job_matches WHERE job_id = $1', [jobId])).map(x => x.resume_id)); let n = 0;
+      for (const c of cands) {
+        if (done.has(c.id) || !fits(c, job)) continue; const m = scoreMatch(c, job); if (m.score < MATCH_MIN) continue;
+        await qx('INSERT INTO job_matches (at, resume_id, job_id, score, reason, seen) VALUES ($1,$2,$3,$4,$5,0)', [now(), c.id, jobId, Math.round(m.score), m.hits.join(', ')]); n++;
+        notifyMatch(c.id, { count: 1, jobId, title: job.title, company: job.company, city: job.city, hits: m.hits });
+      }
+      if (n) log('job_match', 'job #' + jobId, `${n} candidate(s)`); return n;
+    } catch (e) { console.error('matchJob', e.message); return 0; }
+  };
+  // A resume was approved (or alerts were switched on): find the live jobs that already suit it.
+  const matchResume = async resumeId => {
+    try {
+      const r = (await q("SELECT id, skills, headline, city, jobtype FROM resumes WHERE id = $1 AND status = 'approved' AND expires > $2 AND (alerts IS NULL OR alerts <> 0)", [resumeId, now()]))[0]; if (!r) return 0;
+      const jobsL = await q("SELECT id, title, company, descr, city, category, jobtype FROM jobs WHERE status = 'active' AND expires > $1 ORDER BY id DESC LIMIT 500", [now()]);
+      const done = new Set((await q('SELECT job_id FROM job_matches WHERE resume_id = $1', [resumeId])).map(x => x.job_id)); const found = [];
+      for (const j of jobsL) { if (done.has(j.id) || !fits(r, j)) continue; const m = scoreMatch(r, j); if (m.score >= MATCH_MIN) { await qx('INSERT INTO job_matches (at, resume_id, job_id, score, reason, seen) VALUES ($1,$2,$3,$4,$5,0)', [now(), resumeId, j.id, Math.round(m.score), m.hits.join(', ')]); found.push(j); } }
+      if (found.length) notifyMatch(resumeId, { count: found.length, title: found[0].title, company: found[0].company });
+      return found.length;
+    } catch (e) { console.error('matchResume', e.message); return 0; }
+  };
   const fileOf = async id => { const r = (await q('SELECT file FROM resumes WHERE id = $1', [id]))[0]; return r && r.file ? dec(r.file) : null; };
 
   // ------------------------------------------------------------ socket events
@@ -125,17 +177,18 @@ module.exports = ({ app, io, users, clean }) => {
       if (!(exp >= 0 && exp <= 50)) return err(ack, 'Enter your years of experience (0 if you are a fresher).');
       const existing = p.key ? await resumeByKey(p.key) : null;
       if (p.key && !existing) return err(ack, 'Resume key not recognised.');
-      if (!rate((existing ? 'rsu:' : 'rsc:') + u.ip, existing ? 20 : 3, 864e5)) return err(ack, existing ? 'Too many changes today.' : 'Too many resumes created from your network today.');
+      if (!rate((existing ? 'rsu:' : 'rsc:') + u.ip, existing ? 20 : RESUMES_PER_IP, 864e5)) return err(ack, existing ? 'Too many changes today.' : 'Too many resumes created from your network today.');
+      const alertsOn = p.alerts === false ? 0 : 1;
       const vals = [now(), name, displayName(name), phone, city, headline, skills.join(', '), exp, education, summary, expected, jobtype, p.shareFile === false ? 0 : 1];
       if (existing) {   // any edit goes back to the admin for approval, so an approved resume cannot be swapped for something else
-        await qx(`UPDATE resumes SET updated=$1, name=$2, display_name=$3, phone=$4, city=$5, headline=$6, skills=$7, exp=$8, education=$9, summary=$10, expected=$11, jobtype=$12, share_file=$13, status='pending', note='' WHERE id=$14`, [...vals, existing.id]);
+        await qx(`UPDATE resumes SET updated=$1, name=$2, display_name=$3, phone=$4, city=$5, headline=$6, skills=$7, exp=$8, education=$9, summary=$10, expected=$11, jobtype=$12, share_file=$13, alerts=$14, status='pending', note='' WHERE id=$15`, [...vals, alertsOn, existing.id]);
         u.resumeId = existing.id; log('resume_edit', u.nick, `#${existing.id} ${headline}`);
         return ack({ ok: true, id: existing.id, status: 'pending' });
       }
       const key = newKey();
-      const r = await qx(`INSERT INTO resumes (at, updated, expires, key_hash, ip, name, display_name, phone, city, headline, skills, exp, education, summary, expected, jobtype, share_file, file, file_size, file_hash, status, note)
-        VALUES ($1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING id`,
-        [now(), addDays(RESUME_DAYS), sha(key), u.ip, name, displayName(name), phone, city, headline, skills.join(', '), exp, education, summary, expected, jobtype, vals[12], null, 0, '', 'pending', '']);
+      const r = await qx(`INSERT INTO resumes (at, updated, expires, key_hash, ip, name, display_name, phone, city, headline, skills, exp, education, summary, expected, jobtype, share_file, file, file_size, file_hash, status, note, alerts)
+        VALUES ($1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) RETURNING id`,
+        [now(), addDays(RESUME_DAYS), sha(key), u.ip, name, displayName(name), phone, city, headline, skills.join(', '), exp, education, summary, expected, jobtype, vals[12], null, 0, '', 'pending', '', alertsOn]);
       u.resumeId = r[0].id; log('resume', u.nick, `#${r[0].id} ${headline}`);
       ack({ ok: true, id: r[0].id, key, status: 'pending' });
     });
@@ -145,13 +198,29 @@ module.exports = ({ app, io, users, clean }) => {
       const r = await resumeByKey(p.key); if (!r) return err(ack, 'Resume key not recognised.');
       u.resumeId = r.id;
       const leads = await q(`SELECT l.id, l.at, l.kind, l.status, l.message, rc.company, rc.name AS recruiter, j.title AS job FROM job_leads l LEFT JOIN recruiters rc ON rc.id = l.recruiter_id LEFT JOIN jobs j ON j.id = l.job_id WHERE l.resume_id = $1 ORDER BY l.id DESC LIMIT 50`, [r.id]);
+      const nm = (await q("SELECT COUNT(*) AS n FROM job_matches m JOIN jobs j ON j.id = m.job_id WHERE m.resume_id = $1 AND m.seen = 0 AND j.status = 'active' AND j.expires > $2", [r.id, now()]))[0];
       ack({ ok: true, resume: { id: r.id, name: r.name, phone: r.phone, city: r.city, headline: r.headline, skills: r.skills, exp: r.exp, education: r.education, summary: r.summary, expected: r.expected,
-        jobtype: r.jobtype, shareFile: !!r.share_file, fileSize: r.file_size || 0, status: r.status, note: r.note, expires: r.expires, updated: r.updated }, leads });
+        jobtype: r.jobtype, shareFile: !!r.share_file, fileSize: r.file_size || 0, status: r.status, note: r.note, expires: r.expires, updated: r.updated, alerts: r.alerts !== 0, newMatches: Number(nm && nm.n) || 0 }, leads });
+    });
+
+    on('resume-alerts', async (u, p, ack) => {   // switch job-match alerts on or off
+      const r = await resumeByKey(p.key); if (!r) return err(ack, 'Resume key not recognised.');
+      const on_ = p.on === true; await qx('UPDATE resumes SET alerts = $1 WHERE id = $2', [on_ ? 1 : 0, r.id]); u.resumeId = r.id;
+      const found = on_ ? await matchResume(r.id) : 0; ack({ ok: true, alerts: on_, found });
+    });
+
+    on('job-matches', async (u, p, ack) => {   // the list of live jobs that match this candidate's skills (newest first); opening it marks them as seen
+      if (!rate('jmt:' + socket.id, 30, 60e3)) return err(ack, 'Too many requests. Please wait a moment.');
+      const r = await resumeByKey(p.key); if (!r) return err(ack, 'Resume key not recognised.'); u.resumeId = r.id;
+      const rows = await q(`SELECT m.id, m.seen, m.reason, j.id AS job_id, j.at, j.title, j.company, j.descr, j.city, j.category, j.jobtype, j.exp, j.salary FROM job_matches m JOIN jobs j ON j.id = m.job_id
+        WHERE m.resume_id = $1 AND j.status = 'active' AND j.expires > $2 ORDER BY m.id DESC LIMIT 30`, [r.id, now()]);
+      if (rows.some(x => x.seen === 0)) await q('UPDATE job_matches SET seen = 1 WHERE resume_id = $1', [r.id]);
+      ack({ ok: true, alerts: r.alerts !== 0, approved: r.status === 'approved', matches: rows.map(x => ({ id: x.job_id, at: x.at, title: x.title, company: x.company, descr: x.descr, city: x.city, category: x.category, jobtype: x.jobtype, exp: x.exp, salary: x.salary, why: x.reason, isNew: x.seen === 0 })) });
     });
 
     on('resume-delete', async (u, p, ack) => {
       const r = await resumeByKey(p.key); if (!r) return err(ack, 'Resume key not recognised.');
-      await qx('DELETE FROM job_leads WHERE resume_id = $1', [r.id]); await qx('DELETE FROM resumes WHERE id = $1', [r.id]);
+      await qx('DELETE FROM job_leads WHERE resume_id = $1', [r.id]); await qx('DELETE FROM job_matches WHERE resume_id = $1', [r.id]); await qx('DELETE FROM resumes WHERE id = $1', [r.id]);
       u.resumeId = null; log('resume_delete', u.nick, '#' + r.id); ack({ ok: true });
     });
 
@@ -235,7 +304,7 @@ module.exports = ({ app, io, users, clean }) => {
       const status = AUTO_APPROVE_JOBS ? 'active' : 'pending';
       const r = await qx('INSERT INTO jobs (at, expires, recruiter_id, title, company, descr, city, category, jobtype, exp, salary, status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id',
         [now(), addDays(JOB_DAYS), u.recruiter.id, title, u.recruiter.company, descr, city, p.category, p.jobtype, exp, salary, status]);
-      log('job', u.recruiter.company, `#${r[0].id} ${title} (${status})`); ack({ ok: true, id: r[0].id, status });
+      log('job', u.recruiter.company, `#${r[0].id} ${title} (${status})`); if (status === 'active') matchJob(r[0].id); ack({ ok: true, id: r[0].id, status });
     });
 
     on('jobs', async (u, p, ack) => {   // everyone can browse live job openings
@@ -251,7 +320,9 @@ module.exports = ({ app, io, users, clean }) => {
 
     on('job-mine', async (u, p, ack) => {
       if (!(await approvedRecruiter(u))) return err(ack, 'Log in with an approved recruiter account first.');
-      ack({ ok: true, jobs: await q('SELECT id, at, expires, title, city, category, jobtype, status FROM jobs WHERE recruiter_id = $1 ORDER BY id DESC LIMIT 100', [u.recruiter.id]) });
+      const js = await q('SELECT id, at, expires, title, city, category, jobtype, status FROM jobs WHERE recruiter_id = $1 ORDER BY id DESC LIMIT 100', [u.recruiter.id]);
+      const cnt = js.length ? await q(`SELECT job_id, COUNT(*) AS n FROM job_matches WHERE job_id IN (${ins(js.map(x => x.id))}) GROUP BY job_id`, js.map(x => x.id)) : [];   // only a count: who matched stays private
+      ack({ ok: true, jobs: js.map(x => ({ ...x, matches: Number((cnt.find(c => c.job_id === x.id) || {}).n) || 0 })) });
     });
 
     on('job-update', async (u, p, ack) => {
@@ -279,5 +350,5 @@ module.exports = ({ app, io, users, clean }) => {
     });
   };
 
-  return { attach, notifyResume, notifyLead, fileOf, CATEGORIES, JOBTYPES };
+  return { attach, notifyResume, notifyLead, fileOf, matchJob, matchResume, CATEGORIES, JOBTYPES };
 };
